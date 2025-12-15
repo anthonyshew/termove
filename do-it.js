@@ -692,7 +692,7 @@ async function animateTransition(fromStep, toStep, fromStepIndex, toStepIndex, t
   let animationStep = toStep;
   
   if (direction === 'backward' && fromStep.lines && toStep.lines) {
-    // Compute fresh diff for backward direction
+    // Compute fresh diff for backward direction (for animation purposes only)
     const fromContent = fromStep.lines.join('\n');
     const toContent = toStep.lines.join('\n');
     const microSteps = computeSteps(fromContent, toContent);
@@ -703,18 +703,24 @@ async function animateTransition(fromStep, toStep, fromStepIndex, toStepIndex, t
         ...toStep,
         ...microSteps[1],
         description: toStep.description,
+        // Clear inline diffs for backward transitions - character-level morphing
+        // looks wrong when reversing because it tries to merge unrelated characters.
+        // Instead, we just fade whole lines in/out like other line movements.
+        inlineDiffs: null,
       };
     }
   }
   
-  // Git signs show the diff from the previous step to the current step
-  // Use the lineTypes from the animation step (which was computed from prev → current)
-  const newStepLineTypes = animationStep.lineTypes || {};
+  // Git signs should ALWAYS show the forward direction diff (from previous step to current step)
+  // When going backward to step N, we show the diff from step N-1 to step N (not from step N+1 to step N)
+  // The toStep.lineTypes already contains this forward diff (computed during createPresentationSteps)
+  // For step 0, there are no git signs (no previous step)
+  const newStepLineTypes = toStepIndex === 0 ? {} : (toStep.lineTypes || {});
   // Line types from the step we're leaving (for fade out)
   const oldStepLineTypes = fromStepLineTypes || {};
   
-  // Deletions from the animation step (for showing deletion markers)
-  const newStepDeletions = animationStep.deletionsAfter || {};
+  // Deletions should also show forward direction only
+  const newStepDeletions = toStepIndex === 0 ? {} : (toStep.deletionsAfter || {});
   // Deletions from the step we're leaving (for fade out)
   const oldStepDeletions = fromStep.deletionsAfter || {};
   
