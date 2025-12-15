@@ -242,30 +242,123 @@ export function highlightLine(code, lang = 'text', fade = 1) {
  * For 'add' segments: apply fade animation
  * For 'remove' segments: skip (they don't appear in the new line)
  * 
+ * This function highlights the entire reconstructed line first to get proper
+ * syntax highlighting context, then applies fade only to the 'add' segments.
+ * 
  * @param {Object} inlineDiff - The inline diff object with segments array
  * @param {string} lang - The language ID
  * @param {number} fade - Brightness multiplier (0-1) for added segments
  * @returns {string} ANSI-colored string
  */
 export function highlightWithInlineDiff(inlineDiff, lang = 'text', fade = 1) {
-  const parts = [];
+  if (!highlighter || lang === 'text') {
+    // No highlighter - fall back to simple approach
+    const parts = [];
+    for (const segment of inlineDiff.segments) {
+      if (segment.type === 'remove') continue;
+      
+      if (segment.type === 'same') {
+        parts.push(segment.text);
+      } else if (segment.type === 'add') {
+        if (fade < 1) {
+          const gray = Math.floor(255 * fade);
+          parts.push(`\x1b[38;2;${gray};${gray};${gray}m${segment.text}${ANSI_RESET}`);
+        } else {
+          parts.push(segment.text);
+        }
+      }
+    }
+    return parts.join('');
+  }
+  
+  // Build the full line from non-remove segments and track which char indices are 'add'
+  let fullLine = '';
+  const addRanges = []; // Array of { start, end } for characters that should fade
   
   for (const segment of inlineDiff.segments) {
-    if (segment.type === 'remove') {
-      // Skip removed segments - they're not in the new line
-      continue;
-    }
+    if (segment.type === 'remove') continue;
     
-    if (segment.type === 'same') {
-      // Same segments render at full brightness
-      parts.push(highlightLine(segment.text, lang, 1));
-    } else if (segment.type === 'add') {
-      // Added segments fade in with animation
-      parts.push(highlightLine(segment.text, lang, fade));
+    const start = fullLine.length;
+    fullLine += segment.text;
+    const end = fullLine.length;
+    
+    if (segment.type === 'add') {
+      addRanges.push({ start, end });
     }
   }
   
-  return parts.join('');
+  // Helper to check if a character index is in an 'add' range
+  function isAddChar(idx) {
+    for (const range of addRanges) {
+      if (idx >= range.start && idx < range.end) return true;
+    }
+    return false;
+  }
+  
+  try {
+    const result = highlighter.codeToTokens(fullLine, {
+      lang,
+      theme: currentTheme,
+    });
+    
+    const lineTokens = result.tokens[0] || [];
+    
+    let output = '';
+    let charIdx = 0;
+    
+    for (const token of lineTokens) {
+      const color = token.color || '#ffffff';
+      const content = token.content;
+      
+      // Check if this token spans both 'same' and 'add' regions
+      // If so, we need to split it
+      let tokenStart = charIdx;
+      let tokenEnd = charIdx + content.length;
+      
+      // Find transitions within this token
+      let i = 0;
+      while (i < content.length) {
+        const currentCharIdx = tokenStart + i;
+        const currentIsAdd = isAddChar(currentCharIdx);
+        
+        // Find the end of this contiguous region (all same type)
+        let j = i + 1;
+        while (j < content.length && isAddChar(tokenStart + j) === currentIsAdd) {
+          j++;
+        }
+        
+        // Extract this portion of the token
+        const portion = content.slice(i, j);
+        const portionFade = currentIsAdd ? fade : 1;
+        const ansiColor = hexToAnsi(color, portionFade);
+        output += ansiColor + portion + ANSI_RESET;
+        
+        i = j;
+      }
+      
+      charIdx = tokenEnd;
+    }
+    
+    return output;
+  } catch {
+    // Fallback to simple approach on error
+    const parts = [];
+    for (const segment of inlineDiff.segments) {
+      if (segment.type === 'remove') continue;
+      
+      if (segment.type === 'same') {
+        parts.push(segment.text);
+      } else if (segment.type === 'add') {
+        if (fade < 1) {
+          const gray = Math.floor(255 * fade);
+          parts.push(`\x1b[38;2;${gray};${gray};${gray}m${segment.text}${ANSI_RESET}`);
+        } else {
+          parts.push(segment.text);
+        }
+      }
+    }
+    return parts.join('');
+  }
 }
 
 /**

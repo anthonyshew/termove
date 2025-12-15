@@ -1,7 +1,9 @@
 import readline from 'readline';
 import fs from 'fs';
 import path from 'path';
+import os from 'os';
 import { fileURLToPath } from 'url';
+import { execSync } from 'child_process';
 import {
   initHighlighter,
   highlightLine,
@@ -20,6 +22,7 @@ const ANSI = {
   show: "\x1b[?25h",
   reset: "\x1b[0m",
   dim: "\x1b[2m",
+  bold: "\x1b[1m",
   // Git-style gutter signs
   gutterAdd: "\x1b[38;5;114m", // green for +
   gutterRemove: "\x1b[38;5;203m", // red for -
@@ -28,103 +31,174 @@ const ANSI = {
 
 
 
-// Compute LCS (Longest Common Subsequence) for line-level diffing
-function computeLCS(a, b) {
-  const m = a.length;
-  const n = b.length;
-  const dp = Array(m + 1).fill(null).map(() => Array(n + 1).fill(0));
+// Run git diff on two strings, returns the raw diff output
+function gitDiff(contentA, contentB) {
+  const tmpDir = os.tmpdir();
+  const fileA = path.join(tmpDir, `termorph-a-${process.pid}.txt`);
+  const fileB = path.join(tmpDir, `termorph-b-${process.pid}.txt`);
   
-  for (let i = 1; i <= m; i++) {
-    for (let j = 1; j <= n; j++) {
-      if (a[i - 1] === b[j - 1]) {
-        dp[i][j] = dp[i - 1][j - 1] + 1;
-      } else {
-        dp[i][j] = Math.max(dp[i - 1][j], dp[i][j - 1]);
-      }
+  try {
+    fs.writeFileSync(fileA, contentA);
+    fs.writeFileSync(fileB, contentB);
+    
+    // Use git diff with histogram algorithm (generally produces better diffs)
+    // --no-index allows diffing files outside a git repo
+    const result = execSync(
+      `git diff --no-index --no-color --diff-algorithm=histogram "${fileA}" "${fileB}"`,
+      { encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] }
+    );
+    return result;
+  } catch (e) {
+    // git diff returns exit code 1 when files differ (this is normal, not an error)
+    if (e.stdout !== undefined) {
+      return e.stdout;
     }
+    throw e;
+  } finally {
+    // Clean up temp files
+    try { fs.unlinkSync(fileA); } catch {}
+    try { fs.unlinkSync(fileB); } catch {}
   }
-  
-  // Backtrack to find the LCS
-  const lcs = [];
-  let i = m, j = n;
-  while (i > 0 && j > 0) {
-    if (a[i - 1] === b[j - 1]) {
-      lcs.unshift({ aIndex: i - 1, bIndex: j - 1, value: a[i - 1] });
-      i--;
-      j--;
-    } else if (dp[i - 1][j] > dp[i][j - 1]) {
-      i--;
-    } else {
-      j--;
-    }
-  }
-  
-  return lcs;
 }
 
-// Compute character-level diff between two strings
-// Returns segments: { type: 'same'|'add'|'remove', text: string }
-function computeInlineDiff(lineA, lineB) {
+// Run git diff with character-level granularity for inline diffs
+function gitWordDiff(contentA, contentB) {
+  const tmpDir = os.tmpdir();
+  const fileA = path.join(tmpDir, `termorph-a-${process.pid}.txt`);
+  const fileB = path.join(tmpDir, `termorph-b-${process.pid}.txt`);
+  
+  try {
+    fs.writeFileSync(fileA, contentA);
+    fs.writeFileSync(fileB, contentB);
+    
+    // --word-diff=porcelain gives machine-readable diff
+    // --word-diff-regex='.' gives character-level granularity
+    const result = execSync(
+      `git diff --no-index --no-color --word-diff=porcelain --word-diff-regex='.' "${fileA}" "${fileB}"`,
+      { encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] }
+    );
+    return result;
+  } catch (e) {
+    if (e.stdout !== undefined) {
+      return e.stdout;
+    }
+    throw e;
+  } finally {
+    try { fs.unlinkSync(fileA); } catch {}
+    try { fs.unlinkSync(fileB); } catch {}
+  }
+}
+
+// Parse unified diff format into line operations
+function parseUnifiedDiff(diffOutput, linesA, linesB) {
+  const ops = [];
+  const lines = diffOutput.split('\n');
+  
+  let aIdx = 0;
+  let bIdx = 0;
+  let inHunk = false;
+  
+  for (const line of lines) {
+    // Skip diff headers
+    if (line.startsWith('diff ') || line.startsWith('index ') || 
+        line.startsWith('---') || line.startsWith('+++')) {
+      continue;
+    }
+    
+    // Parse hunk header: @@ -start,count +start,count @@
+    const hunkMatch = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+    if (hunkMatch) {
+      const hunkAStart = parseInt(hunkMatch[1], 10) - 1; // 0-indexed
+      const hunkBStart = parseInt(hunkMatch[2], 10) - 1;
+      
+      // Add 'keep' ops for lines before this hunk
+      while (aIdx < hunkAStart && bIdx < hunkBStart) {
+        ops.push({ type: 'keep', aIndex: aIdx, bIndex: bIdx, line: linesA[aIdx] });
+        aIdx++;
+        bIdx++;
+      }
+      
+      inHunk = true;
+      continue;
+    }
+    
+    if (!inHunk) continue;
+    
+    if (line.startsWith('-')) {
+      // Line removed from A
+      ops.push({ type: 'remove', lineIndex: aIdx, line: linesA[aIdx] });
+      aIdx++;
+    } else if (line.startsWith('+')) {
+      // Line added in B
+      ops.push({ type: 'add', lineIndex: bIdx, line: linesB[bIdx] });
+      bIdx++;
+    } else if (line.startsWith(' ')) {
+      // Context line (unchanged)
+      ops.push({ type: 'keep', aIndex: aIdx, bIndex: bIdx, line: linesA[aIdx] });
+      aIdx++;
+      bIdx++;
+    } else if (line === '' && aIdx < linesA.length) {
+      // Empty line in diff output could be end of hunk or actual empty line
+      // Check if we're still in bounds
+    }
+  }
+  
+  // Add remaining 'keep' ops for lines after the last hunk
+  while (aIdx < linesA.length && bIdx < linesB.length) {
+    ops.push({ type: 'keep', aIndex: aIdx, bIndex: bIdx, line: linesA[aIdx] });
+    aIdx++;
+    bIdx++;
+  }
+  
+  return ops;
+}
+
+// Parse word diff porcelain format for inline character-level changes
+function parseWordDiff(lineA, lineB) {
   if (lineA === lineB) {
     return { segments: [{ type: 'same', text: lineA }], hasChanges: false };
   }
   
-  const charsA = lineA.split('');
-  const charsB = lineB.split('');
-  const lcs = computeLCS(charsA, charsB);
-  
+  // Use git's word diff for this specific line pair
+  const diffOutput = gitWordDiff(lineA + '\n', lineB + '\n');
   const segments = [];
-  let aIdx = 0, bIdx = 0, lcsIdx = 0;
+  const lines = diffOutput.split('\n');
   
-  while (aIdx < charsA.length || bIdx < charsB.length) {
-    if (lcsIdx < lcs.length) {
-      const { aIndex, bIndex } = lcs[lcsIdx];
-      
-      // Characters removed from A (before the LCS match)
-      if (aIdx < aIndex) {
-        let removed = '';
-        while (aIdx < aIndex) {
-          removed += charsA[aIdx++];
-        }
-        segments.push({ type: 'remove', text: removed });
-      }
-      
-      // Characters added in B (before the LCS match)
-      if (bIdx < bIndex) {
-        let added = '';
-        while (bIdx < bIndex) {
-          added += charsB[bIdx++];
-        }
-        segments.push({ type: 'add', text: added });
-      }
-      
-      // The matching character
-      segments.push({ type: 'same', text: charsA[aIdx] });
-      aIdx++;
-      bIdx++;
-      lcsIdx++;
-    } else {
-      // Remaining characters after LCS
-      if (aIdx < charsA.length) {
-        let removed = '';
-        while (aIdx < charsA.length) {
-          removed += charsA[aIdx++];
-        }
-        segments.push({ type: 'remove', text: removed });
-      }
-      if (bIdx < charsB.length) {
-        let added = '';
-        while (bIdx < charsB.length) {
-          added += charsB[bIdx++];
-        }
-        segments.push({ type: 'add', text: added });
-      }
+  let inContent = false;
+  
+  for (const line of lines) {
+    // Skip headers
+    if (line.startsWith('diff ') || line.startsWith('index ') || 
+        line.startsWith('---') || line.startsWith('+++') ||
+        line.startsWith('@@')) {
+      inContent = true;
+      continue;
+    }
+    
+    if (!inContent) continue;
+    
+    if (line.startsWith('~')) {
+      // End of line marker in porcelain format, skip
+      continue;
+    } else if (line.startsWith('-')) {
+      // Removed text
+      segments.push({ type: 'remove', text: line.slice(1) });
+    } else if (line.startsWith('+')) {
+      // Added text
+      segments.push({ type: 'add', text: line.slice(1) });
+    } else if (line.startsWith(' ')) {
+      // Unchanged text
+      segments.push({ type: 'same', text: line.slice(1) });
+    } else if (line.length > 0) {
+      // Regular text (no prefix) - treat as same
+      segments.push({ type: 'same', text: line });
     }
   }
   
   // Merge consecutive segments of the same type
   const merged = [];
   for (const seg of segments) {
+    if (seg.text === '') continue;
     if (merged.length > 0 && merged[merged.length - 1].type === seg.type) {
       merged[merged.length - 1].text += seg.text;
     } else {
@@ -132,113 +206,23 @@ function computeInlineDiff(lineA, lineB) {
     }
   }
   
+  // If parsing failed or produced no segments, fall back to simple diff
+  if (merged.length === 0) {
+    return {
+      segments: [
+        { type: 'remove', text: lineA },
+        { type: 'add', text: lineB }
+      ],
+      hasChanges: true
+    };
+  }
+  
   return { segments: merged, hasChanges: true };
-}
-
-// Compute diff operations between two snippets
-function computeDiffOps(linesA, linesB) {
-  const lcs = computeLCS(linesA, linesB);
-  const ops = [];
-  
-  let aIdx = 0, bIdx = 0, lcsIdx = 0;
-  
-  while (aIdx < linesA.length || bIdx < linesB.length) {
-    if (lcsIdx < lcs.length) {
-      const { aIndex, bIndex } = lcs[lcsIdx];
-      
-      // Lines removed from A
-      while (aIdx < aIndex) {
-        ops.push({ type: 'remove', lineIndex: aIdx, line: linesA[aIdx] });
-        aIdx++;
-      }
-      
-      // Lines added in B
-      while (bIdx < bIndex) {
-        ops.push({ type: 'add', lineIndex: bIdx, line: linesB[bIdx], insertAt: aIdx });
-        bIdx++;
-      }
-      
-      // Matching line - keep it
-      ops.push({ type: 'keep', aIndex, bIndex, line: linesA[aIdx] });
-      aIdx++;
-      bIdx++;
-      lcsIdx++;
-    } else {
-      // Remaining lines after LCS
-      while (aIdx < linesA.length) {
-        ops.push({ type: 'remove', lineIndex: aIdx, line: linesA[aIdx] });
-        aIdx++;
-      }
-      while (bIdx < linesB.length) {
-        ops.push({ type: 'add', lineIndex: bIdx, line: linesB[bIdx], insertAt: aIdx });
-        bIdx++;
-      }
-    }
-  }
-  
-  return ops;
-}
-
-// Group operations into blocks (contiguous additions/removals)
-function groupOpsIntoBlocks(ops) {
-  const blocks = [];
-  let currentBlock = null;
-  
-  for (const op of ops) {
-    if (op.type === 'keep') {
-      if (currentBlock) {
-        blocks.push(currentBlock);
-        currentBlock = null;
-      }
-      continue;
-    }
-    
-    if (!currentBlock) {
-      currentBlock = { type: op.type, ops: [op] };
-    } else if (currentBlock.type === op.type) {
-      currentBlock.ops.push(op);
-    } else {
-      // Different type - check if we should combine remove+add into modify
-      blocks.push(currentBlock);
-      currentBlock = { type: op.type, ops: [op] };
-    }
-  }
-  
-  if (currentBlock) {
-    blocks.push(currentBlock);
-  }
-  
-  // Detect modify blocks: adjacent remove and add blocks of similar size
-  const mergedBlocks = [];
-  for (let i = 0; i < blocks.length; i++) {
-    const block = blocks[i];
-    const nextBlock = blocks[i + 1];
-    
-    if (block.type === 'remove' && nextBlock?.type === 'add') {
-      // Check if they're at similar positions and similar sizes
-      const removeCount = block.ops.length;
-      const addCount = nextBlock.ops.length;
-      
-      if (Math.abs(removeCount - addCount) <= Math.max(removeCount, addCount) * 0.5) {
-        // Treat as a modify block
-        mergedBlocks.push({
-          type: 'modify',
-          removeOps: block.ops,
-          addOps: nextBlock.ops,
-        });
-        i++; // Skip next block
-        continue;
-      }
-    }
-    
-    mergedBlocks.push(block);
-  }
-  
-  return mergedBlocks;
 }
 
 // Compute diff between two snippets and return a single transition step
 // with all the information needed for beautiful animation
+// Uses git diff for accurate, battle-tested diffing
 function computeSteps(snippetA, snippetB) {
   const linesA = snippetA.split('\n');
   const linesB = snippetB.split('\n');
@@ -258,11 +242,12 @@ function computeSteps(snippetA, snippetB) {
     return steps;
   }
   
-  const ops = computeDiffOps(linesA, linesB);
+  // Use git diff to compute line-level changes
+  const diffOutput = gitDiff(snippetA, snippetB);
+  const ops = parseUnifiedDiff(diffOutput, linesA, linesB);
   
   // Build a comprehensive diff that maps old lines to new lines
-  // This allows us to show inline diffs for modified lines and identify added/removed lines
-  const lineMapping = []; // Array of { oldIdx, newIdx, type: 'keep'|'modify'|'add'|'remove', inlineDiff? }
+  const lineMapping = [];
   
   let oldIdx = 0;
   let newIdx = 0;
@@ -282,12 +267,17 @@ function computeSteps(snippetA, snippetB) {
   }
   
   // Calculate similarity between two lines (0-1)
-  // Based on LCS length relative to the longer line
+  // Simple character overlap ratio
   function lineSimilarity(a, b) {
     if (a === b) return 1;
     if (!a || !b) return 0;
-    const lcs = computeLCS(a.split(''), b.split(''));
-    return lcs.length / Math.max(a.length, b.length);
+    const setA = new Set(a);
+    const setB = new Set(b);
+    let common = 0;
+    for (const char of setA) {
+      if (setB.has(char)) common++;
+    }
+    return common / Math.max(setA.size, setB.size);
   }
   
   // Now, try to pair up adjacent remove+add operations as modifications
@@ -332,13 +322,13 @@ function computeSteps(snippetA, snippetB) {
         }
         
         if (bestAdd !== null) {
-          // Pair as modification
+          // Pair as modification - use git's word diff for inline changes
           usedAdds.add(bestAdd);
           finalMapping.push({
             oldIdx: rem.oldIdx,
             newIdx: adds[bestAdd].newIdx,
             type: 'modify',
-            inlineDiff: computeInlineDiff(rem.line, adds[bestAdd].line),
+            inlineDiff: parseWordDiff(rem.line, adds[bestAdd].line),
           });
         } else {
           // No good match - treat as pure removal
@@ -361,12 +351,9 @@ function computeSteps(snippetA, snippetB) {
   }
   
   // Build the final step with all change information
-  // changedLines: indices in the NEW array that are different
-  // lineTypes: maps line index -> 'add' | 'modify' | 'keep'
-  // inlineDiffs: sparse array mapping new line index -> inline diff
   const changedLines = [];
-  const lineTypes = {}; // Map of newIdx -> 'add' | 'modify' | 'keep'
-  const inlineDiffs = {}; // Map of newIdx -> inlineDiff
+  const lineTypes = {};
+  const inlineDiffs = {};
   
   for (const mapping of finalMapping) {
     if (mapping.type === 'add') {
@@ -381,7 +368,6 @@ function computeSteps(snippetA, snippetB) {
     } else if (mapping.type === 'keep') {
       lineTypes[mapping.newIdx] = 'keep';
     }
-    // 'remove' lines aren't in new array, so we don't track them in lineTypes
   }
   
   // Determine the primary change type for animation purposes
@@ -445,37 +431,78 @@ function getGutterSign(lineType, animationProgress = 1) {
 }
 
 // Render the current state
-function render(step, stepIndex, totalSteps, animationProgress = 1, prevStep = null, title = null, lang = 'text') {
+function render(step, stepIndex, totalSteps, animationProgress = 1, prevStep = null, config = {}) {
   const { lines, description, lineTypes, inlineDiffs } = step;
+  const { lang = 'text', filename = null, maxLineCount = null } = config;
   // Support both old (changedLine) and new (changedLines) format
   const changedLines = step.changedLines || (step.changedLine >= 0 ? [step.changedLine] : []);
   const changedLinesSet = new Set(changedLines);
   
-  const displayTitle = title || 'Code Morph';
-  const headerText = `┌─ ${displayTitle} ─`;
-  const headerPadding = Math.max(0, 36 - headerText.length);
-  const header = headerText + '─'.repeat(headerPadding) + '┐';
+  // Use maxLineCount from config (longest file across all steps) if available,
+  // otherwise fall back to dynamic calculation
+  if (maxLineCount) {
+    maxRenderedLines = maxLineCount;
+  } else {
+    const currentMaxLines = Math.max(lines.length, prevStep?.lines?.length || 0, 5);
+    maxRenderedLines = Math.max(maxRenderedLines, currentMaxLines);
+  }
+  
+  // Calculate line number width based on total lines (minimum 3 to match bat style)
+  const lineNumberWidth = Math.max(String(maxRenderedLines).length, 3);
+  
+  // Build header like bat exactly:
+  // ───────┬────────────────────────────────────────────────────────────
+  //        │ File: filename.js
+  // ───────┼────────────────────────────────────────────────────────────
+  const gutterWidth = lineNumberWidth + 3; // line number + space + git sign + space
+  const contentWidth = 80;
+  const leftDashes = '─'.repeat(gutterWidth);
+  const rightDashes = '─'.repeat(contentWidth);
   
   process.stdout.write(ANSI.home);
+  
+  // Top border: ───────┬────────────────────
   process.stdout.write(
-    "\n  " +
+    "\n" +
       ANSI.dim +
-      header +
+      leftDashes + "┬" + rightDashes +
+      ANSI.reset +
+      CLEAR_LINE +
+      "\n",
+  );
+  
+  // File name line:        │ File: filename.js
+  const fileLabel = filename ? `File: ${ANSI.bold}${filename}${ANSI.reset}` : '';
+  const gutterSpaces = ' '.repeat(gutterWidth);
+  process.stdout.write(
+    ANSI.dim +
+      gutterSpaces + "│ " +
+      ANSI.reset +
+      fileLabel +
+      CLEAR_LINE +
+      "\n",
+  );
+  
+  // Separator: ───────┼────────────────────
+  process.stdout.write(
+    ANSI.dim +
+      leftDashes + "┼" + rightDashes +
       ANSI.reset +
       CLEAR_LINE +
       "\n",
   );
 
-  // Calculate max lines - use global max to ensure we always clear old content
-  const currentMaxLines = Math.max(lines.length, prevStep?.lines?.length || 0, 5);
-  maxRenderedLines = Math.max(maxRenderedLines, currentMaxLines);
-  
   for (let i = 0; i < maxRenderedLines; i++) {
     const line = lines[i] || '';
     const isChangedLine = changedLinesSet.has(i);
     const lineType = lineTypes ? lineTypes[i] : null;
     
-    // Get gutter sign based on line type
+    // Format line number (right-aligned, 1-indexed) or empty if beyond content
+    const lineNum = i < lines.length 
+      ? String(i + 1).padStart(lineNumberWidth, ' ')
+      : ' '.repeat(lineNumberWidth);
+    
+    // Get gutter sign based on line type (positioned after line number, before │)
     const gutterSign = getGutterSign(lineType, isChangedLine ? animationProgress : 1);
     
     let highlighted;
@@ -496,16 +523,16 @@ function render(step, stepIndex, totalSteps, animationProgress = 1, prevStep = n
       highlighted = highlightLine(line, lang);
     }
     
-    // Clear the rest of the line after content to remove old text
+    // Format: "   1 ~ │ content" (like bat)
     process.stdout.write(
-      "  " + ANSI.dim + "│" + ANSI.reset + gutterSign + ANSI.dim + "│" + ANSI.reset + highlighted + CLEAR_LINE + "\n",
+      ANSI.dim + lineNum + " " + ANSI.reset + gutterSign + ANSI.dim + " │ " + ANSI.reset + highlighted + CLEAR_LINE + "\n",
     );
   }
 
+  // Footer separator like bat: ───────┴────────────────────
   process.stdout.write(
-    "  " +
-      ANSI.dim +
-      "└──────────────────────────────────┘" +
+    ANSI.dim +
+      leftDashes + "┴" + rightDashes +
       ANSI.reset +
       CLEAR_LINE +
       "\n",
@@ -513,7 +540,7 @@ function render(step, stepIndex, totalSteps, animationProgress = 1, prevStep = n
   
   // Status line - clear rest of line to remove old text
   process.stdout.write(
-    "\n  " +
+    "\n" +
       ANSI.dim +
       `Step ${stepIndex + 1}/${totalSteps}: ${description}` +
       ANSI.reset +
@@ -521,8 +548,7 @@ function render(step, stepIndex, totalSteps, animationProgress = 1, prevStep = n
       "\n",
   );
   process.stdout.write(
-    "  " +
-      ANSI.dim +
+    ANSI.dim +
       "← → navigate, space to play, q to quit" +
       ANSI.reset +
       CLEAR_LINE +
@@ -531,8 +557,8 @@ function render(step, stepIndex, totalSteps, animationProgress = 1, prevStep = n
 }
 
 // Animate transition between steps
-async function animateTransition(fromStep, toStep, stepIndex, totalSteps, title = null, lang = 'text') {
-  const duration = 300; // ms
+async function animateTransition(fromStep, toStep, stepIndex, totalSteps, config = {}) {
+  const duration = config.animationDuration ?? 300; // ms
   const fps = 60;
   const startTime = Date.now();
   
@@ -540,7 +566,7 @@ async function animateTransition(fromStep, toStep, stepIndex, totalSteps, title 
     const elapsed = Date.now() - startTime;
     const progress = Math.min(elapsed / duration, 1);
     
-    render(toStep, stepIndex, totalSteps, progress, fromStep, title, lang);
+    render(toStep, stepIndex, totalSteps, progress, fromStep, config);
     
     if (progress >= 1) break;
     await sleep(1000 / fps);
@@ -619,8 +645,16 @@ async function main() {
     process.stdin.setRawMode(true);
   }
 
+  // Config object for rendering
+  const renderConfig = {
+    lang: fullConfig.lang,
+    filename: fullConfig.filename,
+    animationDuration: fullConfig.animationDuration,
+    maxLineCount: fullConfig.maxLineCount,
+  };
+
   // Initial render
-  render(steps[currentStep], currentStep, steps.length, 1, null, fullConfig.title, fullConfig.lang);
+  render(steps[currentStep], currentStep, steps.length, 1, null, renderConfig);
 
   // Handle keypresses
   process.stdin.on('keypress', async (_str, key) => {
@@ -635,7 +669,7 @@ async function main() {
       isAnimating = true;
       const prevStep = steps[currentStep];
       currentStep++;
-      await animateTransition(prevStep, steps[currentStep], currentStep, steps.length, fullConfig.title, fullConfig.lang);
+      await animateTransition(prevStep, steps[currentStep], currentStep, steps.length, renderConfig);
       isAnimating = false;
     }
     
@@ -643,7 +677,7 @@ async function main() {
       isAnimating = true;
       const prevStep = steps[currentStep];
       currentStep--;
-      await animateTransition(prevStep, steps[currentStep], currentStep, steps.length, fullConfig.title, fullConfig.lang);
+      await animateTransition(prevStep, steps[currentStep], currentStep, steps.length, renderConfig);
       isAnimating = false;
     }
     
@@ -653,7 +687,7 @@ async function main() {
       while (currentStep < steps.length - 1) {
         const prevStep = steps[currentStep];
         currentStep++;
-        await animateTransition(prevStep, steps[currentStep], currentStep, steps.length, fullConfig.title, fullConfig.lang);
+        await animateTransition(prevStep, steps[currentStep], currentStep, steps.length, renderConfig);
         await sleep(fullConfig.autoplayInterval);
       }
       isAnimating = false;
@@ -738,6 +772,9 @@ async function loadConfig(configPath) {
     };
   });
   
+  // Find the maximum line count across all steps
+  const maxLineCount = Math.max(...loadedSteps.map(step => step.content.split('\n').length));
+  
   // Resolve theme path if it's a relative path
   let theme = config.theme || DEFAULT_THEME_PATH;
   if (config.theme && (theme.includes('/') || theme.includes('\\') || theme.endsWith('.json'))) {
@@ -746,10 +783,13 @@ async function loadConfig(configPath) {
   
   return {
     title: config.title || null,
+    filename: config.filename || null,
     theme,
     lang: detectedLang,
     steps: loadedSteps,
-    autoplayInterval: config.autoplayInterval ?? 500,
+    maxLineCount,
+    autoplayInterval: config.autoplayInterval ?? 1000,
+    animationDuration: config.animationDuration ?? 1000,
   };
 }
 
