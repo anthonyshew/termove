@@ -362,25 +362,35 @@ export function highlightWithInlineDiff(inlineDiff, lang = 'text', fade = 1) {
 }
 
 /**
- * Highlight code showing the OLD content with removed parts fading out.
+ * Highlight code showing the OLD content with removed parts fading out,
+ * and animated spacing for where new content will be inserted.
  * For 'same' segments: full brightness
  * For 'remove' segments: apply fade animation (fading out)
- * For 'add' segments: skip (they don't appear in the old line)
+ * For 'add' segments: insert animated spacing (grows from 0 to full width)
  * 
  * This is the inverse of highlightWithInlineDiff - used for Phase 1 of animations
- * to show removed content fading out before new content fades in.
+ * to show removed content fading out before new content fades in, while also
+ * animating the position of existing code to make room for new code.
  * 
  * @param {Object} inlineDiff - The inline diff object with segments array
  * @param {string} lang - The language ID
  * @param {number} fade - Brightness multiplier (0-1) for removed segments (1 = visible, 0 = gone)
+ * @param {number} slideProgress - Position animation progress (0-1) for sliding existing code
  * @returns {string} ANSI-colored string
  */
-export function highlightWithInlineDiffRemoval(inlineDiff, lang = 'text', fade = 1) {
+export function highlightWithInlineDiffRemoval(inlineDiff, lang = 'text', fade = 1, slideProgress = 0) {
   if (!highlighter || lang === 'text') {
     // No highlighter - fall back to simple approach
     const parts = [];
     for (const segment of inlineDiff.segments) {
-      if (segment.type === 'add') continue; // Skip added parts (they don't exist in old content)
+      if (segment.type === 'add') {
+        // Insert animated spacing for where new content will appear
+        const spacingWidth = Math.round(segment.text.length * slideProgress);
+        if (spacingWidth > 0) {
+          parts.push(' '.repeat(spacingWidth));
+        }
+        continue;
+      }
       
       if (segment.type === 'same') {
         parts.push(segment.text);
@@ -397,11 +407,20 @@ export function highlightWithInlineDiffRemoval(inlineDiff, lang = 'text', fade =
   }
   
   // Build the full line from non-add segments and track which char indices are 'remove'
+  // Also track where to insert spacing for 'add' segments
   let fullLine = '';
   const removeRanges = []; // Array of { start, end } for characters that should fade
+  const spacingInserts = []; // Array of { position, width } for animated spacing
   
   for (const segment of inlineDiff.segments) {
-    if (segment.type === 'add') continue; // Skip added parts
+    if (segment.type === 'add') {
+      // Record where to insert spacing
+      const spacingWidth = Math.round(segment.text.length * slideProgress);
+      if (spacingWidth > 0) {
+        spacingInserts.push({ position: fullLine.length, width: spacingWidth });
+      }
+      continue;
+    }
     
     const start = fullLine.length;
     fullLine += segment.text;
@@ -430,6 +449,7 @@ export function highlightWithInlineDiffRemoval(inlineDiff, lang = 'text', fade =
     
     let output = '';
     let charIdx = 0;
+    let spacingIdx = 0;
     
     for (const token of lineTokens) {
       const color = token.color || '#ffffff';
@@ -444,11 +464,28 @@ export function highlightWithInlineDiffRemoval(inlineDiff, lang = 'text', fade =
       let i = 0;
       while (i < content.length) {
         const currentCharIdx = tokenStart + i;
+        
+        // Check if we need to insert spacing before this character
+        while (spacingIdx < spacingInserts.length && spacingInserts[spacingIdx].position === currentCharIdx) {
+          output += ' '.repeat(spacingInserts[spacingIdx].width);
+          spacingIdx++;
+        }
+        
         const currentIsRemove = isRemoveChar(currentCharIdx);
         
         // Find the end of this contiguous region (all same type)
         let j = i + 1;
         while (j < content.length && isRemoveChar(tokenStart + j) === currentIsRemove) {
+          // Also check if there's a spacing insert within this region
+          const nextCharIdx = tokenStart + j;
+          let hasSpacingInsert = false;
+          for (let k = spacingIdx; k < spacingInserts.length; k++) {
+            if (spacingInserts[k].position === nextCharIdx) {
+              hasSpacingInsert = true;
+              break;
+            }
+          }
+          if (hasSpacingInsert) break;
           j++;
         }
         
@@ -464,12 +501,24 @@ export function highlightWithInlineDiffRemoval(inlineDiff, lang = 'text', fade =
       charIdx = tokenEnd;
     }
     
+    // Handle any remaining spacing inserts at the end
+    while (spacingIdx < spacingInserts.length) {
+      output += ' '.repeat(spacingInserts[spacingIdx].width);
+      spacingIdx++;
+    }
+    
     return output;
   } catch {
     // Fallback to simple approach on error
     const parts = [];
     for (const segment of inlineDiff.segments) {
-      if (segment.type === 'add') continue;
+      if (segment.type === 'add') {
+        const spacingWidth = Math.round(segment.text.length * slideProgress);
+        if (spacingWidth > 0) {
+          parts.push(' '.repeat(spacingWidth));
+        }
+        continue;
+      }
       
       if (segment.type === 'same') {
         parts.push(segment.text);

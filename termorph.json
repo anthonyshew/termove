@@ -1,9 +1,0 @@
-{
-  "title": "Adding logging to a function",
-  "autoplayInterval": 500,
-  "steps": [
-    { "file": "./steps/01-initial.js", "label": "Start with a simple function" },
-    { "file": "./steps/02-variable.js", "label": "Extract message to variable" },
-    { "file": "./steps/03-logging.js", "label": "Add logging before return" }
-  ]
-}

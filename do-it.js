@@ -356,12 +356,21 @@ function computeSteps(snippetA, snippetB) {
   const lineTypes = {};
   const inlineDiffs = {};
   
+  // Track deletions: deletionsAfter[lineIdx] = count of lines deleted after line lineIdx
+  // A deletion after line N means content was removed between line N and N+1 in the new file
+  // deletionsAfter[-1] means lines were deleted at the very beginning (before line 0)
+  const deletionsAfter = {};
+  
   // Track line movements for position animation
   // lineMovements[newIdx] = { fromIdx, toIdx, type }
   // For 'keep' lines: fromIdx is where it was, toIdx is where it's going
   // For 'add' lines: fromIdx is -1 (didn't exist), toIdx is where it appears
   // For 'remove' lines: fromIdx is where it was, toIdx is -1 (will disappear)
   const lineMovements = {};
+  
+  // First pass: build the line movements and track where deletions occur
+  // We need to find: for each removal, what's the last non-removed line before it in the new file?
+  let lastNewIdx = -1; // -1 represents "before the first line"
   
   for (const mapping of finalMapping) {
     if (mapping.type === 'add') {
@@ -373,6 +382,7 @@ function computeSteps(snippetA, snippetB) {
         type: 'add',
         line: mapping.line,
       };
+      lastNewIdx = mapping.newIdx;
     } else if (mapping.type === 'modify') {
       changedLines.push(mapping.newIdx);
       lineTypes[mapping.newIdx] = 'modify';
@@ -384,6 +394,7 @@ function computeSteps(snippetA, snippetB) {
         toIdx: mapping.newIdx,
         type: 'modify',
       };
+      lastNewIdx = mapping.newIdx;
     } else if (mapping.type === 'keep') {
       lineTypes[mapping.newIdx] = 'keep';
       lineMovements[mapping.newIdx] = {
@@ -391,6 +402,7 @@ function computeSteps(snippetA, snippetB) {
         toIdx: mapping.newIdx,
         type: 'keep',
       };
+      lastNewIdx = mapping.newIdx;
     } else if (mapping.type === 'remove') {
       // Track removed lines separately - they need to animate out
       // We use negative indices to store removal info
@@ -400,6 +412,8 @@ function computeSteps(snippetA, snippetB) {
         type: 'remove',
         line: mapping.line,
       };
+      // Track that a deletion occurred after lastNewIdx
+      deletionsAfter[lastNewIdx] = (deletionsAfter[lastNewIdx] || 0) + 1;
     }
   }
   
@@ -427,6 +441,7 @@ function computeSteps(snippetA, snippetB) {
     lineTypes,
     inlineDiffs: Object.keys(inlineDiffs).length > 0 ? inlineDiffs : null,
     lineMovements, // New: track where each line moves from/to
+    deletionsAfter: Object.keys(deletionsAfter).length > 0 ? deletionsAfter : null, // Track where lines were deleted
   });
   
   return steps;
@@ -448,11 +463,27 @@ const CLEAR_LINE = "\x1b[K";
 let maxRenderedLines = 0;
 
 // Get the gutter sign for a line based on its type
-function getGutterSign(lineType, animationProgress = 1) {
-  if (animationProgress < 1) {
-    // During animation, fade the gutter sign
-    const opacity = easeInOutCubic(animationProgress);
-    if (opacity < 0.1) return ' ';
+// gutterFadeProgress controls the fade animation (0 = invisible, 1 = fully visible)
+function getGutterSign(lineType, gutterFadeProgress = 1) {
+  // If fade progress is 0, don't show any sign
+  if (gutterFadeProgress <= 0) return ' ';
+  
+  // Apply fade to the color if not fully visible
+  if (gutterFadeProgress < 1) {
+    const fadedIntensity = Math.round(gutterFadeProgress * 255);
+    switch (lineType) {
+      case 'add':
+        // Fade green (114 in 256-color palette -> rgb approximately 135, 195, 119)
+        return `\x1b[38;2;${Math.round(135 * gutterFadeProgress)};${Math.round(195 * gutterFadeProgress)};${Math.round(119 * gutterFadeProgress)}m+\x1b[0m`;
+      case 'modify':
+        // Fade yellow (221 in 256-color palette -> rgb approximately 250, 216, 89)
+        return `\x1b[38;2;${Math.round(250 * gutterFadeProgress)};${Math.round(216 * gutterFadeProgress)};${Math.round(89 * gutterFadeProgress)}m~\x1b[0m`;
+      case 'remove':
+        // Fade red (203 in 256-color palette -> rgb approximately 255, 95, 95)
+        return `\x1b[38;2;${Math.round(255 * gutterFadeProgress)};${Math.round(95 * gutterFadeProgress)};${Math.round(95 * gutterFadeProgress)}m-\x1b[0m`;
+      default:
+        return ' ';
+    }
   }
   
   switch (lineType) {
@@ -460,18 +491,40 @@ function getGutterSign(lineType, animationProgress = 1) {
       return ANSI.gutterAdd + '+' + ANSI.reset;
     case 'modify':
       return ANSI.gutterModify + '~' + ANSI.reset;
+    case 'remove':
+      return ANSI.gutterRemove + '-' + ANSI.reset;
     default:
       return ' ';
   }
 }
 
+// Get the deletion marker for rendering on a line where content was deleted after it
+// deletionFadeProgress controls the fade animation (0 = invisible, 1 = fully visible)
+function getDeletionMarker(deletionFadeProgress = 1) {
+  if (deletionFadeProgress <= 0) return ' ';
+  
+  // Use underscore character like bat does for deletion marker
+  if (deletionFadeProgress < 1) {
+    // Fade red color
+    return `\x1b[38;2;${Math.round(255 * deletionFadeProgress)};${Math.round(95 * deletionFadeProgress)};${Math.round(95 * deletionFadeProgress)}m_\x1b[0m`;
+  }
+  
+  return ANSI.gutterRemove + '_' + ANSI.reset;
+}
+
 // Render the current state
-function render(step, stepIndex, totalSteps, animationProgress = 1, prevStep = null, config = {}) {
+// cumulativeLineTypes: line types computed from initial state to current state (for git signs)
+// cumulativeDeletions: deletionsAfter map from initial state to current state
+// gutterFadeProgress: 0-1 fade value for git signs (used during step transitions)
+function render(step, stepIndex, totalSteps, animationProgress = 1, prevStep = null, config = {}, cumulativeLineTypes = null, gutterFadeProgress = 1, cumulativeDeletions = null) {
   const { lines, description, lineTypes, inlineDiffs } = step;
   const { lang = 'text', filename = null, maxLineCount = null } = config;
   // Support both old (changedLine) and new (changedLines) format
   const changedLines = step.changedLines || (step.changedLine >= 0 ? [step.changedLine] : []);
   const changedLinesSet = new Set(changedLines);
+  
+  // Use cumulative line types for git signs if provided, otherwise use step's lineTypes
+  const displayLineTypes = cumulativeLineTypes || lineTypes;
   
   // Use maxLineCount from config (longest file across all steps) if available,
   // otherwise fall back to dynamic calculation
@@ -527,18 +580,49 @@ function render(step, stepIndex, totalSteps, animationProgress = 1, prevStep = n
       "\n",
   );
 
+  // Use cumulative deletions if provided, otherwise use step's deletionsAfter
+  const displayDeletions = cumulativeDeletions || step.deletionsAfter || {};
+  
+  // Check for deletions before the first line (deletionsAfter[-1])
+  // This is a special case that needs its own line since there's no line above it
+  if (displayDeletions[-1] && gutterFadeProgress > 0) {
+    const emptyLineNum = ' '.repeat(lineNumberWidth);
+    const deletionMarker = getDeletionMarker(gutterFadeProgress);
+    process.stdout.write(
+      ANSI.dim + emptyLineNum + " " + ANSI.reset + deletionMarker + ANSI.dim + " │" + ANSI.reset + CLEAR_LINE + "\n",
+    );
+  }
+
   for (let i = 0; i < maxRenderedLines; i++) {
     const line = lines[i] || '';
     const isChangedLine = changedLinesSet.has(i);
     const lineType = lineTypes ? lineTypes[i] : null;
+    // Use cumulative line types for git signs display
+    const displayLineType = displayLineTypes ? displayLineTypes[i] : null;
     
     // Format line number (right-aligned, 1-indexed) or empty if beyond content
     const lineNum = i < lines.length 
       ? String(i + 1).padStart(lineNumberWidth, ' ')
       : ' '.repeat(lineNumberWidth);
     
-    // Get gutter sign based on line type (positioned after line number, before │)
-    const gutterSign = getGutterSign(lineType, isChangedLine ? animationProgress : 1);
+    // Determine gutter sign:
+    // - If line has a modification (~), show ~ (don't show deletion marker)
+    // - If line has deletions after it and is not a modification, show _ (deletion marker)
+    // - Otherwise show the normal gutter sign (+, or space)
+    const hasDeletionAfter = displayDeletions[i] && i < lines.length;
+    const isModification = displayLineType === 'modify';
+    
+    let gutterSign;
+    if (isModification) {
+      // Modifications take precedence - don't show deletion marker
+      gutterSign = getGutterSign(displayLineType, gutterFadeProgress);
+    } else if (hasDeletionAfter) {
+      // Show deletion marker on this line (content was deleted after it)
+      gutterSign = getDeletionMarker(gutterFadeProgress);
+    } else {
+      // Normal gutter sign
+      gutterSign = getGutterSign(displayLineType, gutterFadeProgress);
+    }
     
     let highlighted;
     
@@ -591,12 +675,16 @@ function render(step, stepIndex, totalSteps, animationProgress = 1, prevStep = n
   );
 }
 
-// Animate transition between steps using two-phase animation:
+// Animate transition between steps using multi-phase animation:
+// Phase 0: Fade out old git signs
 // Phase 1: Move existing lines to make space
 // Phase 2: Fade in new content
+// Phase 3: Fade in new git signs
 // The 'direction' parameter indicates if we're going 'forward' or 'backward'
-async function animateTransition(fromStep, toStep, stepIndex, totalSteps, config = {}, direction = 'forward') {
+// fromStepIndex: the index of the step we're coming FROM (for displaying correct step number during fade out)
+async function animateTransition(fromStep, toStep, fromStepIndex, toStepIndex, totalSteps, config = {}, direction = 'forward', fromStepLineTypes = null) {
   const duration = config.animationDuration ?? 300; // ms
+  const gutterFadeDuration = 100; // ms - quick fade for git signs
   const fps = 60;
   
   // For backward transitions, we need to compute the diff from fromStep to toStep
@@ -619,24 +707,71 @@ async function animateTransition(fromStep, toStep, stepIndex, totalSteps, config
     }
   }
   
+  // Git signs show the diff from the previous step to the current step
+  // Use the lineTypes from the animation step (which was computed from prev → current)
+  const newStepLineTypes = animationStep.lineTypes || {};
+  // Line types from the step we're leaving (for fade out)
+  const oldStepLineTypes = fromStepLineTypes || {};
+  
+  // Deletions from the animation step (for showing deletion markers)
+  const newStepDeletions = animationStep.deletionsAfter || {};
+  // Deletions from the step we're leaving (for fade out)
+  const oldStepDeletions = fromStep.deletionsAfter || {};
+  
   // Check if animationStep has lineMovements (computed diff data)
   // If not (e.g., no changes), use simple render
   const hasLineMovements = animationStep.lineMovements && Object.keys(animationStep.lineMovements).length > 0;
   
   if (!hasLineMovements) {
     // Fall back to simple fade animation (original behavior)
+    
+    // Phase 0: Fade out old git signs (show fromStep with fromStepIndex)
+    const startTime0 = Date.now();
+    while (true) {
+      const elapsed = Date.now() - startTime0;
+      const gutterProgress = Math.min(elapsed / gutterFadeDuration, 1);
+      const easedGutterProgress = easeInOutCubic(1 - gutterProgress); // Fade OUT
+      render(fromStep, fromStepIndex, totalSteps, 1, null, config, oldStepLineTypes, easedGutterProgress, oldStepDeletions);
+      if (gutterProgress >= 1) break;
+      await sleep(1000 / fps);
+    }
+    
+    // Content animation with git signs hidden
     const startTime = Date.now();
     while (true) {
       const elapsed = Date.now() - startTime;
       const progress = Math.min(elapsed / duration, 1);
-      render(toStep, stepIndex, totalSteps, progress, fromStep, config);
+      render(toStep, toStepIndex, totalSteps, progress, fromStep, config, newStepLineTypes, 0, newStepDeletions);
       if (progress >= 1) break;
+      await sleep(1000 / fps);
+    }
+    
+    // Phase 3: Fade in new git signs
+    const startTime3 = Date.now();
+    while (true) {
+      const elapsed = Date.now() - startTime3;
+      const gutterProgress = Math.min(elapsed / gutterFadeDuration, 1);
+      const easedGutterProgress = easeInOutCubic(gutterProgress);
+      render(toStep, toStepIndex, totalSteps, 1, fromStep, config, newStepLineTypes, easedGutterProgress, newStepDeletions);
+      if (gutterProgress >= 1) break;
       await sleep(1000 / fps);
     }
     return;
   }
   
+  // Phase 0: Fade out old git signs (show fromStep with fromStepIndex)
+  const startTime0 = Date.now();
+  while (true) {
+    const elapsed = Date.now() - startTime0;
+    const gutterProgress = Math.min(elapsed / gutterFadeDuration, 1);
+    const easedGutterProgress = easeInOutCubic(1 - gutterProgress); // Fade OUT
+    render(fromStep, fromStepIndex, totalSteps, 1, null, config, oldStepLineTypes, easedGutterProgress, oldStepDeletions);
+    if (gutterProgress >= 1) break;
+    await sleep(1000 / fps);
+  }
+  
   // Phase 1: Move existing lines to make space (insert blank lines)
+  // Git signs are hidden during this phase
   const phase1Duration = duration * 0.5;
   const startTime1 = Date.now();
   
@@ -644,13 +779,15 @@ async function animateTransition(fromStep, toStep, stepIndex, totalSteps, config
     const elapsed = Date.now() - startTime1;
     const progress = Math.min(elapsed / phase1Duration, 1);
     
-    renderTwoPhase(fromStep, animationStep, stepIndex, totalSteps, progress, 1, config);
+    // Pass gutterFadeProgress = 0 to hide git signs during animation
+    renderTwoPhase(fromStep, animationStep, toStepIndex, totalSteps, progress, 1, config, 0, newStepLineTypes, 0, newStepDeletions);
     
     if (progress >= 1) break;
     await sleep(1000 / fps);
   }
   
   // Phase 2: Fade in the new content
+  // Git signs are still hidden
   const phase2Duration = duration * 0.5;
   const startTime2 = Date.now();
   
@@ -658,20 +795,41 @@ async function animateTransition(fromStep, toStep, stepIndex, totalSteps, config
     const elapsed = Date.now() - startTime2;
     const progress = Math.min(elapsed / phase2Duration, 1);
     
-    renderTwoPhase(fromStep, animationStep, stepIndex, totalSteps, 1, 2, config, progress);
+    // Pass gutterFadeProgress = 0 to hide git signs during animation
+    renderTwoPhase(fromStep, animationStep, toStepIndex, totalSteps, 1, 2, config, progress, newStepLineTypes, 0, newStepDeletions);
     
     if (progress >= 1) break;
+    await sleep(1000 / fps);
+  }
+  
+  // Phase 3: Fade in new git signs (showing diff from previous step to current step)
+  const startTime3 = Date.now();
+  while (true) {
+    const elapsed = Date.now() - startTime3;
+    const gutterProgress = Math.min(elapsed / gutterFadeDuration, 1);
+    const easedGutterProgress = easeInOutCubic(gutterProgress);
+    
+    // Render final state with fading git signs
+    render(toStep, toStepIndex, totalSteps, 1, fromStep, config, newStepLineTypes, easedGutterProgress, newStepDeletions);
+    
+    if (gutterProgress >= 1) break;
     await sleep(1000 / fps);
   }
 }
 
 // Two-phase rendering: Phase 1 moves lines, Phase 2 fades in content
-function renderTwoPhase(fromStep, toStep, stepIndex, totalSteps, moveProgress, phase, config = {}, fadeProgress = 0) {
+// cumulativeLineTypes: line types from initial state to final state (for git signs)
+// gutterFadeProgress: 0-1 fade value for git signs
+// cumulativeDeletions: deletionsAfter map from initial state to final state
+function renderTwoPhase(fromStep, toStep, stepIndex, totalSteps, moveProgress, phase, config = {}, fadeProgress = 0, cumulativeLineTypes = null, gutterFadeProgress = 1, cumulativeDeletions = null) {
   const { lang = 'text', filename = null, maxLineCount = null } = config;
   const lineMovements = toStep.lineMovements || {};
   // Use linesA from toStep if available (set by computeSteps), otherwise fall back to fromStep.lines
   const linesA = toStep.linesA || fromStep?.lines || [];
   const linesB = toStep.lines;
+  
+  // Use cumulative line types for git signs if provided
+  const displayLineTypes = cumulativeLineTypes || toStep.lineTypes || {};
   
   const easedMoveProgress = easeInOutCubic(moveProgress);
   const easedFadeProgress = easeInOutCubic(fadeProgress);
@@ -847,13 +1005,10 @@ function renderTwoPhase(fromStep, toStep, stepIndex, totalSteps, moveProgress, p
       content = bestPos.content || '';
       fadeProgressVal = bestPos.fadeProgress;
       
-      if (bestPos.lineType === 'add' && fadeProgressVal > 0) {
-        gutterSign = ANSI.gutterAdd + '+' + ANSI.reset;
-      } else if (bestPos.lineType === 'modify') {
-        gutterSign = ANSI.gutterModify + '~' + ANSI.reset;
-      } else if (bestPos.type === 'remove') {
-        gutterSign = ANSI.gutterRemove + '-' + ANSI.reset;
-      }
+      // Use cumulative line types for git signs with fade progress
+      // This shows the diff from initial state to final state, not intermediate states
+      const cumulativeLineType = displayLineTypes[bestPos.newIdx];
+      gutterSign = getGutterSign(cumulativeLineType, gutterFadeProgress);
       
       // Use inline diff highlighting for modified lines if available
       let highlighted;
@@ -862,7 +1017,9 @@ function renderTwoPhase(fromStep, toStep, stepIndex, totalSteps, moveProgress, p
         // Check if we're in phase 1 (fading out removed parts) or phase 2 (fading in added parts)
         if (bestPos.fadeOutProgress !== undefined && bestPos.fadeOutProgress < 1) {
           // Phase 1: Show OLD content with removed parts fading out
-          highlighted = highlightWithInlineDiffRemoval(inlineDiff, lang, bestPos.fadeOutProgress);
+          // Also animate sliding of existing code to make room for new code
+          const slideProgress = 1 - bestPos.fadeOutProgress;
+          highlighted = highlightWithInlineDiffRemoval(inlineDiff, lang, bestPos.fadeOutProgress, slideProgress);
         } else if (bestPos.lineType === 'modify') {
           // Phase 2: Show NEW content with added parts fading in
           highlighted = highlightWithInlineDiff(inlineDiff, lang, fadeProgressVal);
@@ -977,8 +1134,8 @@ async function main() {
     maxLineCount: fullConfig.maxLineCount,
   };
 
-  // Initial render
-  render(steps[currentStep], currentStep, steps.length, 1, null, renderConfig);
+  // Initial render (step 0 has no git signs since there's no previous step)
+  render(steps[currentStep], currentStep, steps.length, 1, null, renderConfig, null, 1);
 
   // Handle keypresses
   process.stdin.on('keypress', async (_str, key) => {
@@ -991,17 +1148,21 @@ async function main() {
     
     if (key.name === 'right' && currentStep < steps.length - 1) {
       isAnimating = true;
+      const fromStepIndex = currentStep;
       const prevStep = steps[currentStep];
+      const prevLineTypes = steps[currentStep].lineTypes || {};
       currentStep++;
-      await animateTransition(prevStep, steps[currentStep], currentStep, steps.length, renderConfig, 'forward');
+      await animateTransition(prevStep, steps[currentStep], fromStepIndex, currentStep, steps.length, renderConfig, 'forward', prevLineTypes);
       isAnimating = false;
     }
     
     if (key.name === 'left' && currentStep > 0) {
       isAnimating = true;
+      const fromStepIndex = currentStep;
       const prevStep = steps[currentStep];
+      const prevLineTypes = steps[currentStep].lineTypes || {};
       currentStep--;
-      await animateTransition(prevStep, steps[currentStep], currentStep, steps.length, renderConfig, 'backward');
+      await animateTransition(prevStep, steps[currentStep], fromStepIndex, currentStep, steps.length, renderConfig, 'backward', prevLineTypes);
       isAnimating = false;
     }
     
@@ -1009,9 +1170,11 @@ async function main() {
     if (key.name === 'space' && currentStep < steps.length - 1) {
       isAnimating = true;
       while (currentStep < steps.length - 1) {
+        const fromStepIndex = currentStep;
         const prevStep = steps[currentStep];
+        const prevLineTypes = steps[currentStep].lineTypes || {};
         currentStep++;
-        await animateTransition(prevStep, steps[currentStep], currentStep, steps.length, renderConfig, 'forward');
+        await animateTransition(prevStep, steps[currentStep], fromStepIndex, currentStep, steps.length, renderConfig, 'forward', prevLineTypes);
         await sleep(fullConfig.autoplayInterval);
       }
       isAnimating = false;
