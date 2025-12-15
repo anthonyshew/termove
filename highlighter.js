@@ -362,6 +362,131 @@ export function highlightWithInlineDiff(inlineDiff, lang = 'text', fade = 1) {
 }
 
 /**
+ * Highlight code showing the OLD content with removed parts fading out.
+ * For 'same' segments: full brightness
+ * For 'remove' segments: apply fade animation (fading out)
+ * For 'add' segments: skip (they don't appear in the old line)
+ * 
+ * This is the inverse of highlightWithInlineDiff - used for Phase 1 of animations
+ * to show removed content fading out before new content fades in.
+ * 
+ * @param {Object} inlineDiff - The inline diff object with segments array
+ * @param {string} lang - The language ID
+ * @param {number} fade - Brightness multiplier (0-1) for removed segments (1 = visible, 0 = gone)
+ * @returns {string} ANSI-colored string
+ */
+export function highlightWithInlineDiffRemoval(inlineDiff, lang = 'text', fade = 1) {
+  if (!highlighter || lang === 'text') {
+    // No highlighter - fall back to simple approach
+    const parts = [];
+    for (const segment of inlineDiff.segments) {
+      if (segment.type === 'add') continue; // Skip added parts (they don't exist in old content)
+      
+      if (segment.type === 'same') {
+        parts.push(segment.text);
+      } else if (segment.type === 'remove') {
+        if (fade < 1) {
+          const gray = Math.floor(255 * fade);
+          parts.push(`\x1b[38;2;${gray};${gray};${gray}m${segment.text}${ANSI_RESET}`);
+        } else {
+          parts.push(segment.text);
+        }
+      }
+    }
+    return parts.join('');
+  }
+  
+  // Build the full line from non-add segments and track which char indices are 'remove'
+  let fullLine = '';
+  const removeRanges = []; // Array of { start, end } for characters that should fade
+  
+  for (const segment of inlineDiff.segments) {
+    if (segment.type === 'add') continue; // Skip added parts
+    
+    const start = fullLine.length;
+    fullLine += segment.text;
+    const end = fullLine.length;
+    
+    if (segment.type === 'remove') {
+      removeRanges.push({ start, end });
+    }
+  }
+  
+  // Helper to check if a character index is in a 'remove' range
+  function isRemoveChar(idx) {
+    for (const range of removeRanges) {
+      if (idx >= range.start && idx < range.end) return true;
+    }
+    return false;
+  }
+  
+  try {
+    const result = highlighter.codeToTokens(fullLine, {
+      lang,
+      theme: currentTheme,
+    });
+    
+    const lineTokens = result.tokens[0] || [];
+    
+    let output = '';
+    let charIdx = 0;
+    
+    for (const token of lineTokens) {
+      const color = token.color || '#ffffff';
+      const content = token.content;
+      
+      // Check if this token spans both 'same' and 'remove' regions
+      // If so, we need to split it
+      let tokenStart = charIdx;
+      let tokenEnd = charIdx + content.length;
+      
+      // Find transitions within this token
+      let i = 0;
+      while (i < content.length) {
+        const currentCharIdx = tokenStart + i;
+        const currentIsRemove = isRemoveChar(currentCharIdx);
+        
+        // Find the end of this contiguous region (all same type)
+        let j = i + 1;
+        while (j < content.length && isRemoveChar(tokenStart + j) === currentIsRemove) {
+          j++;
+        }
+        
+        // Extract this portion of the token
+        const portion = content.slice(i, j);
+        const portionFade = currentIsRemove ? fade : 1;
+        const ansiColor = hexToAnsi(color, portionFade);
+        output += ansiColor + portion + ANSI_RESET;
+        
+        i = j;
+      }
+      
+      charIdx = tokenEnd;
+    }
+    
+    return output;
+  } catch {
+    // Fallback to simple approach on error
+    const parts = [];
+    for (const segment of inlineDiff.segments) {
+      if (segment.type === 'add') continue;
+      
+      if (segment.type === 'same') {
+        parts.push(segment.text);
+      } else if (segment.type === 'remove') {
+        if (fade < 1) {
+          const gray = Math.floor(255 * fade);
+          parts.push(`\x1b[38;2;${gray};${gray};${gray}m${segment.text}${ANSI_RESET}`);
+        } else {
+          parts.push(segment.text);
+        }
+      }
+    }
+    return parts.join('');
+  }
+}
+
+/**
  * Prepare highlighting for a file by ensuring its language is loaded.
  * Call this during config loading for each step file.
  * 

@@ -8,6 +8,7 @@ import {
   initHighlighter,
   highlightLine,
   highlightWithInlineDiff,
+  highlightWithInlineDiffRemoval,
   prepareHighlighting,
 } from './highlighter.js';
 
@@ -593,13 +594,34 @@ function render(step, stepIndex, totalSteps, animationProgress = 1, prevStep = n
 // Animate transition between steps using two-phase animation:
 // Phase 1: Move existing lines to make space
 // Phase 2: Fade in new content
-async function animateTransition(fromStep, toStep, stepIndex, totalSteps, config = {}) {
+// The 'direction' parameter indicates if we're going 'forward' or 'backward'
+async function animateTransition(fromStep, toStep, stepIndex, totalSteps, config = {}, direction = 'forward') {
   const duration = config.animationDuration ?? 300; // ms
   const fps = 60;
   
-  // Check if toStep has lineMovements (computed diff data)
-  // If not (e.g., going backwards to initial step, or no changes), use simple render
-  const hasLineMovements = toStep.lineMovements && Object.keys(toStep.lineMovements).length > 0;
+  // For backward transitions, we need to compute the diff from fromStep to toStep
+  // since toStep.lineMovements was computed for a forward transition
+  let animationStep = toStep;
+  
+  if (direction === 'backward' && fromStep.lines && toStep.lines) {
+    // Compute fresh diff for backward direction
+    const fromContent = fromStep.lines.join('\n');
+    const toContent = toStep.lines.join('\n');
+    const microSteps = computeSteps(fromContent, toContent);
+    
+    // Use the computed transition step (index 1) if available
+    if (microSteps.length > 1) {
+      animationStep = {
+        ...toStep,
+        ...microSteps[1],
+        description: toStep.description,
+      };
+    }
+  }
+  
+  // Check if animationStep has lineMovements (computed diff data)
+  // If not (e.g., no changes), use simple render
+  const hasLineMovements = animationStep.lineMovements && Object.keys(animationStep.lineMovements).length > 0;
   
   if (!hasLineMovements) {
     // Fall back to simple fade animation (original behavior)
@@ -622,7 +644,7 @@ async function animateTransition(fromStep, toStep, stepIndex, totalSteps, config
     const elapsed = Date.now() - startTime1;
     const progress = Math.min(elapsed / phase1Duration, 1);
     
-    renderTwoPhase(fromStep, toStep, stepIndex, totalSteps, progress, 1, config);
+    renderTwoPhase(fromStep, animationStep, stepIndex, totalSteps, progress, 1, config);
     
     if (progress >= 1) break;
     await sleep(1000 / fps);
@@ -636,7 +658,7 @@ async function animateTransition(fromStep, toStep, stepIndex, totalSteps, config
     const elapsed = Date.now() - startTime2;
     const progress = Math.min(elapsed / phase2Duration, 1);
     
-    renderTwoPhase(fromStep, toStep, stepIndex, totalSteps, 1, 2, config, progress);
+    renderTwoPhase(fromStep, animationStep, stepIndex, totalSteps, 1, 2, config, progress);
     
     if (progress >= 1) break;
     await sleep(1000 / fps);
@@ -724,7 +746,7 @@ function renderTwoPhase(fromStep, toStep, stepIndex, totalSteps, moveProgress, p
   
   if (phase === 1) {
     // Phase 1: Move kept lines, fade out removed lines, show blank space for new lines
-    // For modified lines, show the OLD content (changes will animate in phase 2)
+    // For modified lines, show the OLD content with removed parts fading out
     for (const line of keptLines) {
       const movement = line.toY - line.fromY;
       const currentY = Math.round(line.fromY + movement * easedMoveProgress);
@@ -734,9 +756,12 @@ function renderTwoPhase(fromStep, toStep, stepIndex, totalSteps, moveProgress, p
       }
       // Use old content for modified lines, new content for kept lines
       const content = line.type === 'modify' ? line.contentOld : line.contentNew;
+      // For modified lines, pass the fade progress so removed parts can fade out
+      const modifyFadeOut = line.type === 'modify' ? (1 - easedMoveProgress) : 1;
       rowContent.get(currentY).push({
         content: content,
         fadeProgress: 1,
+        fadeOutProgress: modifyFadeOut, // New: for fading out removed parts
         lineType: line.type === 'modify' ? null : toStep.lineTypes?.[line.newIdx], // Don't show gutter sign yet for modified
         type: line.type,
         newIdx: line.newIdx,
@@ -833,8 +858,17 @@ function renderTwoPhase(fromStep, toStep, stepIndex, totalSteps, moveProgress, p
       // Use inline diff highlighting for modified lines if available
       let highlighted;
       const inlineDiff = toStep.inlineDiffs?.[bestPos.newIdx];
-      if (inlineDiff && bestPos.lineType === 'modify') {
-        highlighted = highlightWithInlineDiff(inlineDiff, lang, fadeProgressVal);
+      if (inlineDiff && bestPos.type === 'modify') {
+        // Check if we're in phase 1 (fading out removed parts) or phase 2 (fading in added parts)
+        if (bestPos.fadeOutProgress !== undefined && bestPos.fadeOutProgress < 1) {
+          // Phase 1: Show OLD content with removed parts fading out
+          highlighted = highlightWithInlineDiffRemoval(inlineDiff, lang, bestPos.fadeOutProgress);
+        } else if (bestPos.lineType === 'modify') {
+          // Phase 2: Show NEW content with added parts fading in
+          highlighted = highlightWithInlineDiff(inlineDiff, lang, fadeProgressVal);
+        } else {
+          highlighted = highlightLine(content, lang, fadeProgressVal);
+        }
       } else {
         highlighted = highlightLine(content, lang, fadeProgressVal);
       }
@@ -959,7 +993,7 @@ async function main() {
       isAnimating = true;
       const prevStep = steps[currentStep];
       currentStep++;
-      await animateTransition(prevStep, steps[currentStep], currentStep, steps.length, renderConfig);
+      await animateTransition(prevStep, steps[currentStep], currentStep, steps.length, renderConfig, 'forward');
       isAnimating = false;
     }
     
@@ -967,7 +1001,7 @@ async function main() {
       isAnimating = true;
       const prevStep = steps[currentStep];
       currentStep--;
-      await animateTransition(prevStep, steps[currentStep], currentStep, steps.length, renderConfig);
+      await animateTransition(prevStep, steps[currentStep], currentStep, steps.length, renderConfig, 'backward');
       isAnimating = false;
     }
     
@@ -977,7 +1011,7 @@ async function main() {
       while (currentStep < steps.length - 1) {
         const prevStep = steps[currentStep];
         currentStep++;
-        await animateTransition(prevStep, steps[currentStep], currentStep, steps.length, renderConfig);
+        await animateTransition(prevStep, steps[currentStep], currentStep, steps.length, renderConfig, 'forward');
         await sleep(fullConfig.autoplayInterval);
       }
       isAnimating = false;
