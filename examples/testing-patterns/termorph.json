@@ -1,0 +1,11 @@
+{
+  "title": "Testing: From Zero to Parametrized",
+  "autoplayInterval": 800,
+  "steps": [
+    { "file": "./steps/01-no-test.js", "label": "Start with untested code" },
+    { "file": "./steps/02-basic-test.js", "label": "Add a basic test" },
+    { "file": "./steps/03-multiple-cases.js", "label": "Add more test cases" },
+    { "file": "./steps/04-edge-cases.js", "label": "Add edge cases with describe block" },
+    { "file": "./steps/05-parameterized.js", "label": "Refactor to parameterized tests" }
+  ]
+}

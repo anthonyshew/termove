@@ -1,0 +1,11 @@
+{
+  "title": "TypeScript: Type Evolution",
+  "autoplayInterval": 800,
+  "steps": [
+    { "file": "./steps/01-any.ts", "label": "Start with 'any' type" },
+    { "file": "./steps/02-interface.ts", "label": "Define an interface" },
+    { "file": "./steps/03-optional.ts", "label": "Add optional properties" },
+    { "file": "./steps/04-generics.ts", "label": "Use generics for flexibility" },
+    { "file": "./steps/05-utility-types.ts", "label": "Apply utility types" }
+  ]
+}

@@ -1,4 +1,17 @@
-const readline = require('readline');
+import readline from 'readline';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import {
+  initHighlighter,
+  highlightLine,
+  highlightWithInlineDiff,
+  prepareHighlighting,
+} from './highlighter.js';
+
+// Default Vercel theme path
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_THEME_PATH = path.join(__dirname, 'themes', 'vercel.json');
 
 const ANSI = {
   clear: "\x1b[2J",
@@ -6,204 +19,394 @@ const ANSI = {
   hide: "\x1b[?25l",
   show: "\x1b[?25h",
   reset: "\x1b[0m",
-  // Colors for syntax highlighting
-  keyword: "\x1b[38;5;198m", // pink
-  string: "\x1b[38;5;114m", // green
-  function: "\x1b[38;5;81m", // blue
-  variable: "\x1b[38;5;252m", // light gray
-  comment: "\x1b[38;5;102m", // dark gray
-  number: "\x1b[38;5;209m", // orange
   dim: "\x1b[2m",
+  // Git-style gutter signs
+  gutterAdd: "\x1b[38;5;114m", // green for +
+  gutterRemove: "\x1b[38;5;203m", // red for -
+  gutterModify: "\x1b[38;5;221m", // yellow for ~
 };
 
-// Apply fade to any color by adjusting its brightness
-// Uses ANSI 24-bit color to blend the original color with darkness
-function applyFade(colorCode, brightness) {
-  if (brightness >= 0.95) return colorCode;
-  if (brightness <= 0.05) return '\x1b[38;5;232m'; // Nearly black
-  
-  // Extract RGB from 256-color code and apply brightness
-  const colorMap = {
-    198: [255, 0, 135],   // pink (keyword)
-    114: [135, 215, 95],  // green (string)
-    81: [95, 175, 255],   // blue (function)
-    252: [208, 208, 208], // light gray (variable)
-    102: [135, 135, 135], // dark gray (comment)
-    209: [255, 175, 95],  // orange (number)
-  };
-  
-  // Parse the color code to get the color number
-  const match = colorCode.match(/38;5;(\d+)/);
-  if (!match) {
-    // Fallback to grayscale fade for unknown colors
-    const level = Math.floor(232 + brightness * 23);
-    return `\x1b[38;5;${level}m`;
-  }
-  
-  const colorNum = parseInt(match[1]);
-  const rgb = colorMap[colorNum] || [208, 208, 208]; // default to light gray
-  
-  // Apply brightness
-  const r = Math.floor(rgb[0] * brightness);
-  const g = Math.floor(rgb[1] * brightness);
-  const b = Math.floor(rgb[2] * brightness);
-  
-  return `\x1b[38;2;${r};${g};${b}m`;
-}
 
-// Grayscale fade for non-highlighted text
-function fadeGray(brightness) {
-  if (brightness >= 0.95) return '';
-  const level = Math.floor(brightness * 255);
-  return `\x1b[38;2;${level};${level};${level}m`;
-}
 
-// Simple syntax highlighter - tokenize first, then colorize to avoid regex conflicts
-// Optional fade parameter (0-1) dims the colors
-function highlight(code, fade = 1) {
-  const tokens = [];
-  let remaining = code;
+// Compute LCS (Longest Common Subsequence) for line-level diffing
+function computeLCS(a, b) {
+  const m = a.length;
+  const n = b.length;
+  const dp = Array(m + 1).fill(null).map(() => Array(n + 1).fill(0));
   
-  while (remaining.length > 0) {
-    let match;
-    
-    // Comments
-    if ((match = remaining.match(/^(\/\/.*)/))) {
-      tokens.push({ type: 'comment', value: match[1] });
-      remaining = remaining.slice(match[1].length);
-    }
-    // Strings
-    else if ((match = remaining.match(/^(".*?"|'.*?'|`.*?`)/))) {
-      tokens.push({ type: 'string', value: match[1] });
-      remaining = remaining.slice(match[1].length);
-    }
-    // Keywords
-    else if ((match = remaining.match(/^(const|let|var|function|return|if|else|for|while|async|await|import|from|export)\b/))) {
-      tokens.push({ type: 'keyword', value: match[1] });
-      remaining = remaining.slice(match[1].length);
-    }
-    // Numbers
-    else if ((match = remaining.match(/^(\d+)/))) {
-      tokens.push({ type: 'number', value: match[1] });
-      remaining = remaining.slice(match[1].length);
-    }
-    // Function calls
-    else if ((match = remaining.match(/^([a-zA-Z_]\w*)\s*\(/))) {
-      tokens.push({ type: 'function', value: match[1] });
-      remaining = remaining.slice(match[1].length);
-    }
-    // Other characters
-    else {
-      tokens.push({ type: 'other', value: remaining[0] });
-      remaining = remaining.slice(1);
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      if (a[i - 1] === b[j - 1]) {
+        dp[i][j] = dp[i - 1][j - 1] + 1;
+      } else {
+        dp[i][j] = Math.max(dp[i - 1][j], dp[i][j - 1]);
+      }
     }
   }
   
-  return tokens.map(t => {
-    const color = (ansiCode) => applyFade(ansiCode, fade);
-    const gray = fadeGray(fade);
-    
-    switch (t.type) {
-      case 'comment': return color(ANSI.comment) + t.value + ANSI.reset;
-      case 'string': return color(ANSI.string) + t.value + ANSI.reset;
-      case 'keyword': return color(ANSI.keyword) + t.value + ANSI.reset;
-      case 'number': return color(ANSI.number) + t.value + ANSI.reset;
-      case 'function': return color(ANSI.function) + t.value + ANSI.reset + (gray || '') + '(' + ANSI.reset;
-      default: return (gray || '') + t.value + (gray ? ANSI.reset : '');
+  // Backtrack to find the LCS
+  const lcs = [];
+  let i = m, j = n;
+  while (i > 0 && j > 0) {
+    if (a[i - 1] === b[j - 1]) {
+      lcs.unshift({ aIndex: i - 1, bIndex: j - 1, value: a[i - 1] });
+      i--;
+      j--;
+    } else if (dp[i - 1][j] > dp[i][j - 1]) {
+      i--;
+    } else {
+      j--;
     }
-  }).join('');
+  }
+  
+  return lcs;
 }
 
-// Compute diff between two snippets and return steps
+// Compute character-level diff between two strings
+// Returns segments: { type: 'same'|'add'|'remove', text: string }
+function computeInlineDiff(lineA, lineB) {
+  if (lineA === lineB) {
+    return { segments: [{ type: 'same', text: lineA }], hasChanges: false };
+  }
+  
+  const charsA = lineA.split('');
+  const charsB = lineB.split('');
+  const lcs = computeLCS(charsA, charsB);
+  
+  const segments = [];
+  let aIdx = 0, bIdx = 0, lcsIdx = 0;
+  
+  while (aIdx < charsA.length || bIdx < charsB.length) {
+    if (lcsIdx < lcs.length) {
+      const { aIndex, bIndex } = lcs[lcsIdx];
+      
+      // Characters removed from A (before the LCS match)
+      if (aIdx < aIndex) {
+        let removed = '';
+        while (aIdx < aIndex) {
+          removed += charsA[aIdx++];
+        }
+        segments.push({ type: 'remove', text: removed });
+      }
+      
+      // Characters added in B (before the LCS match)
+      if (bIdx < bIndex) {
+        let added = '';
+        while (bIdx < bIndex) {
+          added += charsB[bIdx++];
+        }
+        segments.push({ type: 'add', text: added });
+      }
+      
+      // The matching character
+      segments.push({ type: 'same', text: charsA[aIdx] });
+      aIdx++;
+      bIdx++;
+      lcsIdx++;
+    } else {
+      // Remaining characters after LCS
+      if (aIdx < charsA.length) {
+        let removed = '';
+        while (aIdx < charsA.length) {
+          removed += charsA[aIdx++];
+        }
+        segments.push({ type: 'remove', text: removed });
+      }
+      if (bIdx < charsB.length) {
+        let added = '';
+        while (bIdx < charsB.length) {
+          added += charsB[bIdx++];
+        }
+        segments.push({ type: 'add', text: added });
+      }
+    }
+  }
+  
+  // Merge consecutive segments of the same type
+  const merged = [];
+  for (const seg of segments) {
+    if (merged.length > 0 && merged[merged.length - 1].type === seg.type) {
+      merged[merged.length - 1].text += seg.text;
+    } else {
+      merged.push({ ...seg });
+    }
+  }
+  
+  return { segments: merged, hasChanges: true };
+}
+
+// Compute diff operations between two snippets
+function computeDiffOps(linesA, linesB) {
+  const lcs = computeLCS(linesA, linesB);
+  const ops = [];
+  
+  let aIdx = 0, bIdx = 0, lcsIdx = 0;
+  
+  while (aIdx < linesA.length || bIdx < linesB.length) {
+    if (lcsIdx < lcs.length) {
+      const { aIndex, bIndex } = lcs[lcsIdx];
+      
+      // Lines removed from A
+      while (aIdx < aIndex) {
+        ops.push({ type: 'remove', lineIndex: aIdx, line: linesA[aIdx] });
+        aIdx++;
+      }
+      
+      // Lines added in B
+      while (bIdx < bIndex) {
+        ops.push({ type: 'add', lineIndex: bIdx, line: linesB[bIdx], insertAt: aIdx });
+        bIdx++;
+      }
+      
+      // Matching line - keep it
+      ops.push({ type: 'keep', aIndex, bIndex, line: linesA[aIdx] });
+      aIdx++;
+      bIdx++;
+      lcsIdx++;
+    } else {
+      // Remaining lines after LCS
+      while (aIdx < linesA.length) {
+        ops.push({ type: 'remove', lineIndex: aIdx, line: linesA[aIdx] });
+        aIdx++;
+      }
+      while (bIdx < linesB.length) {
+        ops.push({ type: 'add', lineIndex: bIdx, line: linesB[bIdx], insertAt: aIdx });
+        bIdx++;
+      }
+    }
+  }
+  
+  return ops;
+}
+
+// Group operations into blocks (contiguous additions/removals)
+function groupOpsIntoBlocks(ops) {
+  const blocks = [];
+  let currentBlock = null;
+  
+  for (const op of ops) {
+    if (op.type === 'keep') {
+      if (currentBlock) {
+        blocks.push(currentBlock);
+        currentBlock = null;
+      }
+      continue;
+    }
+    
+    if (!currentBlock) {
+      currentBlock = { type: op.type, ops: [op] };
+    } else if (currentBlock.type === op.type) {
+      currentBlock.ops.push(op);
+    } else {
+      // Different type - check if we should combine remove+add into modify
+      blocks.push(currentBlock);
+      currentBlock = { type: op.type, ops: [op] };
+    }
+  }
+  
+  if (currentBlock) {
+    blocks.push(currentBlock);
+  }
+  
+  // Detect modify blocks: adjacent remove and add blocks of similar size
+  const mergedBlocks = [];
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i];
+    const nextBlock = blocks[i + 1];
+    
+    if (block.type === 'remove' && nextBlock?.type === 'add') {
+      // Check if they're at similar positions and similar sizes
+      const removeCount = block.ops.length;
+      const addCount = nextBlock.ops.length;
+      
+      if (Math.abs(removeCount - addCount) <= Math.max(removeCount, addCount) * 0.5) {
+        // Treat as a modify block
+        mergedBlocks.push({
+          type: 'modify',
+          removeOps: block.ops,
+          addOps: nextBlock.ops,
+        });
+        i++; // Skip next block
+        continue;
+      }
+    }
+    
+    mergedBlocks.push(block);
+  }
+  
+  return mergedBlocks;
+}
+
+// Compute diff between two snippets and return a single transition step
+// with all the information needed for beautiful animation
 function computeSteps(snippetA, snippetB) {
   const linesA = snippetA.split('\n');
   const linesB = snippetB.split('\n');
   
-  // Use a simple LCS-based diff to find additions and removals
   const steps = [];
   
   // Step 0: initial state
   steps.push({
     lines: [...linesA],
     description: 'Initial state',
-    changedLine: -1,
+    changedLines: [],
     changeType: null,
+    inlineDiffs: null,
   });
   
-  // Find differences line by line
-  let currentLines = [...linesA];
+  if (snippetA === snippetB) {
+    return steps;
+  }
   
-  // Track which lines in B we've matched
-  const matchedB = new Set();
+  const ops = computeDiffOps(linesA, linesB);
   
-  // First pass: find lines that changed or were removed
-  for (let i = 0; i < linesA.length; i++) {
-    const lineA = linesA[i];
-    
-    // Check if this exact line exists in B at the same position
-    if (linesB[i] === lineA) {
-      matchedB.add(i);
-      continue;
+  // Build a comprehensive diff that maps old lines to new lines
+  // This allows us to show inline diffs for modified lines and identify added/removed lines
+  const lineMapping = []; // Array of { oldIdx, newIdx, type: 'keep'|'modify'|'add'|'remove', inlineDiff? }
+  
+  let oldIdx = 0;
+  let newIdx = 0;
+  
+  for (const op of ops) {
+    if (op.type === 'keep') {
+      lineMapping.push({ oldIdx, newIdx, type: 'keep' });
+      oldIdx++;
+      newIdx++;
+    } else if (op.type === 'remove') {
+      lineMapping.push({ oldIdx, newIdx: -1, type: 'remove', line: op.line });
+      oldIdx++;
+    } else if (op.type === 'add') {
+      lineMapping.push({ oldIdx: -1, newIdx, type: 'add', line: op.line });
+      newIdx++;
     }
+  }
+  
+  // Calculate similarity between two lines (0-1)
+  // Based on LCS length relative to the longer line
+  function lineSimilarity(a, b) {
+    if (a === b) return 1;
+    if (!a || !b) return 0;
+    const lcs = computeLCS(a.split(''), b.split(''));
+    return lcs.length / Math.max(a.length, b.length);
+  }
+  
+  // Now, try to pair up adjacent remove+add operations as modifications
+  // Only pair if lines are similar enough (>30% common characters)
+  const SIMILARITY_THRESHOLD = 0.3;
+  
+  const finalMapping = [];
+  let i = 0;
+  while (i < lineMapping.length) {
+    const curr = lineMapping[i];
     
-    // Check if line exists elsewhere in B (moved)
-    const foundInB = linesB.findIndex((lb, idx) => lb === lineA && !matchedB.has(idx));
-    
-    if (foundInB === -1) {
-      // Line was removed or modified
-      // Check if there's a similar line at same position in B
-      if (i < linesB.length) {
-        // Line was modified
-        currentLines[i] = linesB[i];
-        matchedB.add(i);
-        steps.push({
-          lines: [...currentLines],
-          description: `Modified line ${i + 1}`,
-          changedLine: i,
-          changeType: 'modify',
-          fadingIn: true,
-        });
-      } else {
-        // Line was removed
-        currentLines.splice(i, 1);
-        steps.push({
-          lines: [...currentLines],
-          description: `Removed line ${i + 1}`,
-          changedLine: i,
-          changeType: 'remove',
-          fadingOut: true,
-        });
+    if (curr.type === 'remove') {
+      // Look ahead for adds that could be paired as modifications
+      const removes = [curr];
+      let j = i + 1;
+      while (j < lineMapping.length && lineMapping[j].type === 'remove') {
+        removes.push(lineMapping[j]);
+        j++;
       }
+      
+      const adds = [];
+      while (j < lineMapping.length && lineMapping[j].type === 'add') {
+        adds.push(lineMapping[j]);
+        j++;
+      }
+      
+      // Try to pair removes with adds as modifications, but only if similar
+      const usedAdds = new Set();
+      
+      for (const rem of removes) {
+        // Find the best matching add (highest similarity)
+        let bestAdd = null;
+        let bestSimilarity = SIMILARITY_THRESHOLD;
+        
+        for (let k = 0; k < adds.length; k++) {
+          if (usedAdds.has(k)) continue;
+          const sim = lineSimilarity(rem.line, adds[k].line);
+          if (sim > bestSimilarity) {
+            bestSimilarity = sim;
+            bestAdd = k;
+          }
+        }
+        
+        if (bestAdd !== null) {
+          // Pair as modification
+          usedAdds.add(bestAdd);
+          finalMapping.push({
+            oldIdx: rem.oldIdx,
+            newIdx: adds[bestAdd].newIdx,
+            type: 'modify',
+            inlineDiff: computeInlineDiff(rem.line, adds[bestAdd].line),
+          });
+        } else {
+          // No good match - treat as pure removal
+          finalMapping.push(rem);
+        }
+      }
+      
+      // Remaining adds (insertions)
+      for (let k = 0; k < adds.length; k++) {
+        if (!usedAdds.has(k)) {
+          finalMapping.push(adds[k]);
+        }
+      }
+      
+      i = j;
     } else {
-      matchedB.add(foundInB);
+      finalMapping.push(curr);
+      i++;
     }
   }
   
-  // Second pass: find lines that were added
-  for (let i = 0; i < linesB.length; i++) {
-    if (!matchedB.has(i)) {
-      // This line in B is new
-      currentLines.splice(i, 0, linesB[i]);
-      steps.push({
-        lines: [...currentLines],
-        description: `Added line ${i + 1}`,
-        changedLine: i,
-        changeType: 'add',
-        fadingIn: true,
-      });
-      matchedB.add(i);
+  // Build the final step with all change information
+  // changedLines: indices in the NEW array that are different
+  // lineTypes: maps line index -> 'add' | 'modify' | 'keep'
+  // inlineDiffs: sparse array mapping new line index -> inline diff
+  const changedLines = [];
+  const lineTypes = {}; // Map of newIdx -> 'add' | 'modify' | 'keep'
+  const inlineDiffs = {}; // Map of newIdx -> inlineDiff
+  
+  for (const mapping of finalMapping) {
+    if (mapping.type === 'add') {
+      changedLines.push(mapping.newIdx);
+      lineTypes[mapping.newIdx] = 'add';
+    } else if (mapping.type === 'modify') {
+      changedLines.push(mapping.newIdx);
+      lineTypes[mapping.newIdx] = 'modify';
+      if (mapping.inlineDiff && mapping.inlineDiff.hasChanges) {
+        inlineDiffs[mapping.newIdx] = mapping.inlineDiff;
+      }
+    } else if (mapping.type === 'keep') {
+      lineTypes[mapping.newIdx] = 'keep';
     }
+    // 'remove' lines aren't in new array, so we don't track them in lineTypes
   }
   
-  // Ensure final state matches snippetB
-  if (currentLines.join('\n') !== snippetB) {
-    steps.push({
-      lines: linesB,
-      description: 'Final state',
-      changedLine: -1,
-      changeType: null,
-    });
+  // Determine the primary change type for animation purposes
+  const hasAdds = finalMapping.some(m => m.type === 'add');
+  const hasRemoves = finalMapping.some(m => m.type === 'remove');
+  const hasModifies = finalMapping.some(m => m.type === 'modify');
+  
+  let changeType = 'modify';
+  if (hasModifies || (hasAdds && hasRemoves)) {
+    changeType = 'modify';
+  } else if (hasAdds && !hasRemoves) {
+    changeType = 'add';
+  } else if (hasRemoves && !hasAdds) {
+    changeType = 'remove';
   }
+  
+  steps.push({
+    lines: [...linesB],
+    description: 'Final state',
+    changedLines,
+    changeType,
+    fadingIn: changeType === 'add' || changeType === 'modify',
+    lineTypes,
+    inlineDiffs: Object.keys(inlineDiffs).length > 0 ? inlineDiffs : null,
+  });
   
   return steps;
 }
@@ -223,15 +426,41 @@ const CLEAR_LINE = "\x1b[K";
 // Track max lines we've ever rendered to ensure full clearing
 let maxRenderedLines = 0;
 
+// Get the gutter sign for a line based on its type
+function getGutterSign(lineType, animationProgress = 1) {
+  if (animationProgress < 1) {
+    // During animation, fade the gutter sign
+    const opacity = easeInOutCubic(animationProgress);
+    if (opacity < 0.1) return ' ';
+  }
+  
+  switch (lineType) {
+    case 'add':
+      return ANSI.gutterAdd + '+' + ANSI.reset;
+    case 'modify':
+      return ANSI.gutterModify + '~' + ANSI.reset;
+    default:
+      return ' ';
+  }
+}
+
 // Render the current state
-function render(step, stepIndex, totalSteps, animationProgress = 1, prevStep = null) {
-  const { lines, description, changedLine, changeType, fadingIn } = step;
+function render(step, stepIndex, totalSteps, animationProgress = 1, prevStep = null, title = null, lang = 'text') {
+  const { lines, description, lineTypes, inlineDiffs } = step;
+  // Support both old (changedLine) and new (changedLines) format
+  const changedLines = step.changedLines || (step.changedLine >= 0 ? [step.changedLine] : []);
+  const changedLinesSet = new Set(changedLines);
+  
+  const displayTitle = title || 'Code Morph';
+  const headerText = `┌─ ${displayTitle} ─`;
+  const headerPadding = Math.max(0, 36 - headerText.length);
+  const header = headerText + '─'.repeat(headerPadding) + '┐';
   
   process.stdout.write(ANSI.home);
   process.stdout.write(
     "\n  " +
       ANSI.dim +
-      "┌─ Code Morph ─────────────────────┐" +
+      header +
       ANSI.reset +
       CLEAR_LINE +
       "\n",
@@ -243,34 +472,33 @@ function render(step, stepIndex, totalSteps, animationProgress = 1, prevStep = n
   
   for (let i = 0; i < maxRenderedLines; i++) {
     const line = lines[i] || '';
-    const prevLine = prevStep?.lines?.[i];
+    const isChangedLine = changedLinesSet.has(i);
+    const lineType = lineTypes ? lineTypes[i] : null;
     
-    let fade = 1;
-    let displayLine = line;
+    // Get gutter sign based on line type
+    const gutterSign = getGutterSign(lineType, isChangedLine ? animationProgress : 1);
     
-    // Apply fading animation to changed line
-    if (animationProgress < 1 && i === changedLine) {
-      if (changeType === 'add' || (changeType === 'modify' && fadingIn)) {
-        // Fade in
-        fade = easeInOutCubic(animationProgress);
-      } else if (changeType === 'remove') {
-        // Fade out - show previous line fading
-        fade = easeInOutCubic(1 - animationProgress);
-        displayLine = prevLine || '';
+    let highlighted;
+    
+    if (animationProgress < 1 && isChangedLine) {
+      const fade = easeInOutCubic(animationProgress);
+      
+      // Check if we have inline diff for this line (modified line with character-level changes)
+      if (inlineDiffs && inlineDiffs[i]) {
+        // Use inline diff: 'same' parts stay at full brightness, 'add' parts fade in
+        highlighted = highlightWithInlineDiff(inlineDiffs[i], lang, fade);
+      } else {
+        // No inline diff (pure addition) - fade in the entire line
+        highlighted = highlightLine(line, lang, fade);
       }
-    } else if (animationProgress < 1 && changeType === 'remove' && prevStep && i >= changedLine) {
-      // Shift lines up during removal
-      const shiftProgress = easeInOutCubic(animationProgress);
-      if (i === changedLine && shiftProgress < 0.5) {
-        displayLine = prevStep.lines[i] || '';
-        fade = 1 - (shiftProgress * 2);
-      }
+    } else {
+      // No animation or not a changed line
+      highlighted = highlightLine(line, lang);
     }
     
-    const highlighted = highlight(displayLine, fade);
     // Clear the rest of the line after content to remove old text
     process.stdout.write(
-      "  " + ANSI.dim + "│ " + ANSI.reset + highlighted + CLEAR_LINE + "\n",
+      "  " + ANSI.dim + "│" + ANSI.reset + gutterSign + ANSI.dim + "│" + ANSI.reset + highlighted + CLEAR_LINE + "\n",
     );
   }
 
@@ -295,7 +523,7 @@ function render(step, stepIndex, totalSteps, animationProgress = 1, prevStep = n
   process.stdout.write(
     "  " +
       ANSI.dim +
-      "← → to navigate, q to quit" +
+      "← → navigate, space to play, q to quit" +
       ANSI.reset +
       CLEAR_LINE +
       "\n",
@@ -303,7 +531,7 @@ function render(step, stepIndex, totalSteps, animationProgress = 1, prevStep = n
 }
 
 // Animate transition between steps
-async function animateTransition(fromStep, toStep, stepIndex, totalSteps) {
+async function animateTransition(fromStep, toStep, stepIndex, totalSteps, title = null, lang = 'text') {
   const duration = 300; // ms
   const fps = 60;
   const startTime = Date.now();
@@ -312,28 +540,72 @@ async function animateTransition(fromStep, toStep, stepIndex, totalSteps) {
     const elapsed = Date.now() - startTime;
     const progress = Math.min(elapsed / duration, 1);
     
-    render(toStep, stepIndex, totalSteps, progress, fromStep);
+    render(toStep, stepIndex, totalSteps, progress, fromStep, title, lang);
     
     if (progress >= 1) break;
     await sleep(1000 / fps);
   }
 }
 
+// Create presentation steps from config
+// Each config step becomes a "major" step, with animated micro-steps between them
+function createPresentationSteps(config) {
+  const presentationSteps = [];
+  
+  for (let i = 0; i < config.steps.length; i++) {
+    const configStep = config.steps[i];
+    
+    if (i === 0) {
+      // First step - just show the initial state
+      presentationSteps.push({
+        lines: configStep.content.split('\n'),
+        description: configStep.label,
+        changedLine: -1,
+        changeType: null,
+        configStepIndex: i,
+      });
+    } else {
+      // Compute animated transition from previous step
+      const prevContent = config.steps[i - 1].content;
+      const currContent = configStep.content;
+      const microSteps = computeSteps(prevContent, currContent);
+      
+      // Skip the first micro-step (it's the previous state) and add the rest
+      for (let j = 1; j < microSteps.length; j++) {
+        const isLastMicroStep = j === microSteps.length - 1;
+        presentationSteps.push({
+          ...microSteps[j],
+          // Only show the config label on the final micro-step
+          description: isLastMicroStep ? configStep.label : microSteps[j].description,
+          configStepIndex: i,
+        });
+      }
+    }
+  }
+  
+  return presentationSteps;
+}
+
 // Main interactive loop
 async function main() {
-  // Define the code snippets
-  const snippetA = `const greet = (name) => {
-  return "Hello, " + name
-}`;
-
-  const snippetB = `const greet = (name) => {
-  const message = "Hello, " + name
-  console.log(message)
-  return message
-}`;
-
-  // Compute the steps
-  const steps = computeSteps(snippetA, snippetB);
+  // Get config path and parse JSON first
+  const configPath = getConfigPath();
+  const { config, configDir } = parseConfigFile(configPath);
+  
+  // Resolve theme path if it's a relative path
+  let theme = config.theme || DEFAULT_THEME_PATH;
+  if (config.theme && (theme.includes('/') || theme.includes('\\') || theme.endsWith('.json'))) {
+    theme = path.resolve(configDir, theme);
+  }
+  
+  // Initialize syntax highlighter with theme BEFORE loading languages
+  await initHighlighter(theme);
+  
+  // Now load the full config with language detection
+  const fullConfig = await loadConfig(configPath);
+  
+  // Create presentation steps from config
+  const steps = createPresentationSteps(fullConfig);
   let currentStep = 0;
   let isAnimating = false;
 
@@ -348,7 +620,7 @@ async function main() {
   }
 
   // Initial render
-  render(steps[currentStep], currentStep, steps.length);
+  render(steps[currentStep], currentStep, steps.length, 1, null, fullConfig.title, fullConfig.lang);
 
   // Handle keypresses
   process.stdin.on('keypress', async (_str, key) => {
@@ -363,7 +635,7 @@ async function main() {
       isAnimating = true;
       const prevStep = steps[currentStep];
       currentStep++;
-      await animateTransition(prevStep, steps[currentStep], currentStep, steps.length);
+      await animateTransition(prevStep, steps[currentStep], currentStep, steps.length, fullConfig.title, fullConfig.lang);
       isAnimating = false;
     }
     
@@ -371,7 +643,19 @@ async function main() {
       isAnimating = true;
       const prevStep = steps[currentStep];
       currentStep--;
-      await animateTransition(prevStep, steps[currentStep], currentStep, steps.length);
+      await animateTransition(prevStep, steps[currentStep], currentStep, steps.length, fullConfig.title, fullConfig.lang);
+      isAnimating = false;
+    }
+    
+    // Space: auto-play from current step to end
+    if (key.name === 'space' && currentStep < steps.length - 1) {
+      isAnimating = true;
+      while (currentStep < steps.length - 1) {
+        const prevStep = steps[currentStep];
+        currentStep++;
+        await animateTransition(prevStep, steps[currentStep], currentStep, steps.length, fullConfig.title, fullConfig.lang);
+        await sleep(fullConfig.autoplayInterval);
+      }
       isAnimating = false;
     }
   });
@@ -392,6 +676,88 @@ process.on('SIGINT', () => {
   cleanup();
   process.exit(0);
 });
+
+// Parse config file and return raw config + configDir
+function parseConfigFile(configPath) {
+  const absoluteConfigPath = path.resolve(configPath);
+  
+  if (!fs.existsSync(absoluteConfigPath)) {
+    throw new Error(`Config file not found: ${absoluteConfigPath}`);
+  }
+  
+  const configDir = path.dirname(absoluteConfigPath);
+  const configContent = fs.readFileSync(absoluteConfigPath, 'utf-8');
+  
+  let config;
+  try {
+    config = JSON.parse(configContent);
+  } catch (e) {
+    throw new Error(`Invalid JSON in config file: ${e.message}`);
+  }
+  
+  // Validate required fields
+  if (!config.steps || !Array.isArray(config.steps)) {
+    throw new Error('Config must have a "steps" array');
+  }
+  
+  if (config.steps.length < 2) {
+    throw new Error('Config must have at least 2 steps');
+  }
+  
+  return { config, configDir };
+}
+
+// Load and validate config (call after highlighter is initialized)
+async function loadConfig(configPath) {
+  const { config, configDir } = parseConfigFile(configPath);
+  
+  // Detect language from first step's file extension
+  const firstStepFile = config.steps[0].file;
+  const detectedLang = await prepareHighlighting(firstStepFile);
+  
+  // Load each step's file content
+  const loadedSteps = config.steps.map((step, index) => {
+    if (!step.file) {
+      throw new Error(`Step ${index + 1} is missing required "file" field`);
+    }
+    
+    const filePath = path.resolve(configDir, step.file);
+    
+    if (!fs.existsSync(filePath)) {
+      throw new Error(`Step ${index + 1} file not found: ${filePath}`);
+    }
+    
+    const content = fs.readFileSync(filePath, 'utf-8').trimEnd();
+    const filename = path.basename(step.file);
+    const label = step.label || filename;
+    
+    return {
+      content,
+      label,
+      filename,
+    };
+  });
+  
+  // Resolve theme path if it's a relative path
+  let theme = config.theme || DEFAULT_THEME_PATH;
+  if (config.theme && (theme.includes('/') || theme.includes('\\') || theme.endsWith('.json'))) {
+    theme = path.resolve(configDir, theme);
+  }
+  
+  return {
+    title: config.title || null,
+    theme,
+    lang: detectedLang,
+    steps: loadedSteps,
+    autoplayInterval: config.autoplayInterval ?? 500,
+  };
+}
+
+// Get config path from CLI args or default
+function getConfigPath() {
+  const args = process.argv.slice(2);
+  return args[0] || './termorph.json';
+}
 
 main().catch((err) => {
   cleanup();

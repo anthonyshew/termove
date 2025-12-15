@@ -1,0 +1,11 @@
+{
+  "title": "Building a REST API Endpoint",
+  "autoplayInterval": 800,
+  "steps": [
+    { "file": "./steps/01-basic.js", "label": "Basic synchronous endpoint" },
+    { "file": "./steps/02-async.js", "label": "Make it async" },
+    { "file": "./steps/03-error-handling.js", "label": "Add error handling" },
+    { "file": "./steps/04-validation.js", "label": "Add input validation" },
+    { "file": "./steps/05-middleware.js", "label": "Extract middleware and format response" }
+  ]
+}
