@@ -1,0 +1,12 @@
+{
+  "title": "Go: Error Handling Patterns",
+  "filename": "testing.go",
+  "autoplayInterval": 800,
+  "steps": [
+    { "file": "./steps/01-ignore.go", "label": "Ignoring errors" },
+    { "file": "./steps/02-basic.go", "label": "Basic error checking" },
+    { "file": "./steps/03-wrap.go", "label": "Wrap errors with context" },
+    { "file": "./steps/04-custom.go", "label": "Custom error types" },
+    { "file": "./steps/05-sentinel.go", "label": "Sentinel errors and Is/As" }
+  ]
+}

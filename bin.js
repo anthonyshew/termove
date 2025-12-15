@@ -552,9 +552,7 @@ function render(step, stepIndex, totalSteps, animationProgress = 1, prevStep = n
   // Top border: ───────┬────────────────────
   process.stdout.write(
     "\n" +
-      ANSI.dim +
       leftDashes + "┬" + rightDashes +
-      ANSI.reset +
       CLEAR_LINE +
       "\n",
   );
@@ -563,9 +561,7 @@ function render(step, stepIndex, totalSteps, animationProgress = 1, prevStep = n
   const fileLabel = filename ? `File: ${ANSI.bold}${filename}${ANSI.reset}` : '';
   const gutterSpaces = ' '.repeat(gutterWidth);
   process.stdout.write(
-    ANSI.dim +
-      gutterSpaces + "│ " +
-      ANSI.reset +
+    gutterSpaces + "│ " +
       fileLabel +
       CLEAR_LINE +
       "\n",
@@ -573,9 +569,7 @@ function render(step, stepIndex, totalSteps, animationProgress = 1, prevStep = n
   
   // Separator: ───────┼────────────────────
   process.stdout.write(
-    ANSI.dim +
-      leftDashes + "┼" + rightDashes +
-      ANSI.reset +
+    leftDashes + "┼" + rightDashes +
       CLEAR_LINE +
       "\n",
   );
@@ -589,7 +583,7 @@ function render(step, stepIndex, totalSteps, animationProgress = 1, prevStep = n
     const emptyLineNum = ' '.repeat(lineNumberWidth);
     const deletionMarker = getDeletionMarker(gutterFadeProgress);
     process.stdout.write(
-      ANSI.dim + emptyLineNum + " " + ANSI.reset + deletionMarker + ANSI.dim + " │" + ANSI.reset + CLEAR_LINE + "\n",
+      ANSI.dim + emptyLineNum + " " + ANSI.reset + deletionMarker + " │" + CLEAR_LINE + "\n",
     );
   }
 
@@ -644,15 +638,13 @@ function render(step, stepIndex, totalSteps, animationProgress = 1, prevStep = n
     
     // Format: "   1 ~ │ content" (like bat)
     process.stdout.write(
-      ANSI.dim + lineNum + " " + ANSI.reset + gutterSign + ANSI.dim + " │ " + ANSI.reset + highlighted + CLEAR_LINE + "\n",
+      ANSI.dim + lineNum + " " + ANSI.reset + gutterSign + " │ " + highlighted + CLEAR_LINE + "\n",
     );
   }
 
   // Footer separator like bat: ───────┴────────────────────
   process.stdout.write(
-    ANSI.dim +
-      leftDashes + "┴" + rightDashes +
-      ANSI.reset +
+    leftDashes + "┴" + rightDashes +
       CLEAR_LINE +
       "\n",
   );
@@ -859,19 +851,19 @@ function renderTwoPhase(fromStep, toStep, stepIndex, totalSteps, moveProgress, p
   
   // Top border
   process.stdout.write(
-    "\n" + ANSI.dim + leftDashes + "┬" + rightDashes + ANSI.reset + CLEAR_LINE + "\n"
+    "\n" + leftDashes + "┬" + rightDashes + CLEAR_LINE + "\n"
   );
   
   // File name line
   const fileLabel = filename ? `File: ${ANSI.bold}${filename}${ANSI.reset}` : '';
   const gutterSpaces = ' '.repeat(gutterWidth);
   process.stdout.write(
-    ANSI.dim + gutterSpaces + "│ " + ANSI.reset + fileLabel + CLEAR_LINE + "\n"
+    gutterSpaces + "│ " + fileLabel + CLEAR_LINE + "\n"
   );
   
   // Separator
   process.stdout.write(
-    ANSI.dim + leftDashes + "┼" + rightDashes + ANSI.reset + CLEAR_LINE + "\n"
+    leftDashes + "┼" + rightDashes + CLEAR_LINE + "\n"
   );
   
   // Categorize lines
@@ -1037,18 +1029,18 @@ function renderTwoPhase(fromStep, toStep, stepIndex, totalSteps, moveProgress, p
       }
       
       process.stdout.write(
-        ANSI.dim + displayLineNum + " " + ANSI.reset + gutterSign + ANSI.dim + " │ " + ANSI.reset + highlighted + CLEAR_LINE + "\n"
+        ANSI.dim + displayLineNum + " " + ANSI.reset + gutterSign + " │ " + highlighted + CLEAR_LINE + "\n"
       );
     } else {
       process.stdout.write(
-        ANSI.dim + displayLineNum + " " + ANSI.reset + " " + ANSI.dim + " │ " + ANSI.reset + CLEAR_LINE + "\n"
+        ANSI.dim + displayLineNum + " " + ANSI.reset + " " + " │ " + CLEAR_LINE + "\n"
       );
     }
   }
   
   // Footer separator
   process.stdout.write(
-    ANSI.dim + leftDashes + "┴" + rightDashes + ANSI.reset + CLEAR_LINE + "\n"
+    leftDashes + "┴" + rightDashes + CLEAR_LINE + "\n"
   );
   
   // Status line

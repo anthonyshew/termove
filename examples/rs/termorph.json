@@ -1,0 +1,15 @@
+{
+  "title": "Rust: Ownership & Borrowing",
+  "filename": "ownership.rs",
+  "autoplayInterval": 800,
+  "steps": [
+    { "file": "./steps/01-clone.rs", "label": "Start with cloning everywhere" },
+    { "file": "./steps/02-reference.rs", "label": "Use references instead" },
+    { "file": "./steps/03-mutable-ref.rs", "label": "Add mutable references" },
+    {
+      "file": "./steps/04-lifetime.rs",
+      "label": "Explicit lifetime annotations"
+    },
+    { "file": "./steps/05-smart-pointer.rs", "label": "Use smart pointers" }
+  ]
+}

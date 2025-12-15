@@ -1,11 +1,21 @@
 {
   "title": "Callbacks to Async/Await",
+  "filename": "src/test.js",
   "autoplayInterval": 700,
   "steps": [
-    { "file": "./steps/01-callbacks.js", "label": "Start with nested callbacks" },
+    {
+      "file": "./steps/01-callbacks.js",
+      "label": "Start with nested callbacks"
+    },
     { "file": "./steps/02-promises.js", "label": "Convert to Promises" },
-    { "file": "./steps/03-promise-chain.js", "label": "Flatten the promise chain" },
+    {
+      "file": "./steps/03-promise-chain.js",
+      "label": "Flatten the promise chain"
+    },
     { "file": "./steps/04-async-await.js", "label": "Use async/await syntax" },
-    { "file": "./steps/05-error-handling.js", "label": "Add try/catch error handling" }
+    {
+      "file": "./steps/05-error-handling.js",
+      "label": "Add try/catch error handling"
+    }
   ]
 }

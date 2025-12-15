@@ -1,11 +1,15 @@
 {
   "title": "Error Handling Evolution",
+  "filename": "src/testing.js",
   "autoplayInterval": 800,
   "steps": [
     { "file": "./steps/01-no-handling.js", "label": "No error handling" },
     { "file": "./steps/02-try-catch.js", "label": "Add basic try/catch" },
     { "file": "./steps/03-status-check.js", "label": "Check HTTP status" },
-    { "file": "./steps/04-custom-error.js", "label": "Create custom error class" },
+    {
+      "file": "./steps/04-custom-error.js",
+      "label": "Create custom error class"
+    },
     { "file": "./steps/05-result-pattern.js", "label": "Return Result pattern" }
   ]
 }

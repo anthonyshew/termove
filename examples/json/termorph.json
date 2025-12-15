@@ -1,0 +1,12 @@
+{
+  "title": "JSON: Schema Evolution",
+  "filename": "testing.json",
+  "autoplayInterval": 800,
+  "steps": [
+    { "file": "./steps/01-flat.json", "label": "Flat structure" },
+    { "file": "./steps/02-nested.json", "label": "Nest related fields" },
+    { "file": "./steps/03-arrays.json", "label": "Add arrays for lists" },
+    { "file": "./steps/04-metadata.json", "label": "Include metadata" },
+    { "file": "./steps/05-versioned.json", "label": "Add versioning and IDs" }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "name": "Alice",
+  "email": "alice@example.com",
+  "address": {
+    "street": "123 Main St",
+    "city": "Portland",
+    "country": "USA"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "title": "Python: Type Hints Evolution",
+  "filename": "testing.py",
+  "autoplayInterval": 800,
+  "steps": [
+    { "file": "./steps/01-no-types.py", "label": "No type hints" },
+    { "file": "./steps/02-basic-types.py", "label": "Add basic type hints" },
+    { "file": "./steps/03-optional.py", "label": "Handle optional values" },
+    { "file": "./steps/04-dataclass.py", "label": "Use dataclasses" },
+    { "file": "./steps/05-generics.py", "label": "Add generics and protocols" }
+  ]
+}

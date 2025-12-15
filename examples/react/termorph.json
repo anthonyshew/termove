@@ -1,10 +1,17 @@
 {
   "title": "React: Class to Hooks",
+  "filename": "yadda.tsx",
   "autoplayInterval": 800,
   "steps": [
     { "file": "./steps/01-class.jsx", "label": "Start with class component" },
-    { "file": "./steps/02-function.jsx", "label": "Convert to function with useState" },
-    { "file": "./steps/03-destructure.jsx", "label": "Add props with defaults" },
+    {
+      "file": "./steps/02-function.jsx",
+      "label": "Convert to function with useState"
+    },
+    {
+      "file": "./steps/03-destructure.jsx",
+      "label": "Add props with defaults"
+    },
     { "file": "./steps/04-callback.jsx", "label": "Optimize with useCallback" },
     { "file": "./steps/05-memo.jsx", "label": "Wrap with memo for performance" }
   ]
