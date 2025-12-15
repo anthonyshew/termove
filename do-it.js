@@ -355,18 +355,50 @@ function computeSteps(snippetA, snippetB) {
   const lineTypes = {};
   const inlineDiffs = {};
   
+  // Track line movements for position animation
+  // lineMovements[newIdx] = { fromIdx, toIdx, type }
+  // For 'keep' lines: fromIdx is where it was, toIdx is where it's going
+  // For 'add' lines: fromIdx is -1 (didn't exist), toIdx is where it appears
+  // For 'remove' lines: fromIdx is where it was, toIdx is -1 (will disappear)
+  const lineMovements = {};
+  
   for (const mapping of finalMapping) {
     if (mapping.type === 'add') {
       changedLines.push(mapping.newIdx);
       lineTypes[mapping.newIdx] = 'add';
+      lineMovements[mapping.newIdx] = {
+        fromIdx: -1,
+        toIdx: mapping.newIdx,
+        type: 'add',
+        line: mapping.line,
+      };
     } else if (mapping.type === 'modify') {
       changedLines.push(mapping.newIdx);
       lineTypes[mapping.newIdx] = 'modify';
       if (mapping.inlineDiff && mapping.inlineDiff.hasChanges) {
         inlineDiffs[mapping.newIdx] = mapping.inlineDiff;
       }
+      lineMovements[mapping.newIdx] = {
+        fromIdx: mapping.oldIdx,
+        toIdx: mapping.newIdx,
+        type: 'modify',
+      };
     } else if (mapping.type === 'keep') {
       lineTypes[mapping.newIdx] = 'keep';
+      lineMovements[mapping.newIdx] = {
+        fromIdx: mapping.oldIdx,
+        toIdx: mapping.newIdx,
+        type: 'keep',
+      };
+    } else if (mapping.type === 'remove') {
+      // Track removed lines separately - they need to animate out
+      // We use negative indices to store removal info
+      lineMovements[`remove_${mapping.oldIdx}`] = {
+        fromIdx: mapping.oldIdx,
+        toIdx: -1,
+        type: 'remove',
+        line: mapping.line,
+      };
     }
   }
   
@@ -386,12 +418,14 @@ function computeSteps(snippetA, snippetB) {
   
   steps.push({
     lines: [...linesB],
+    linesA: [...linesA], // Keep reference to previous lines for animation
     description: 'Final state',
     changedLines,
     changeType,
     fadingIn: changeType === 'add' || changeType === 'modify',
     lineTypes,
     inlineDiffs: Object.keys(inlineDiffs).length > 0 ? inlineDiffs : null,
+    lineMovements, // New: track where each line moves from/to
   });
   
   return steps;
@@ -556,21 +590,277 @@ function render(step, stepIndex, totalSteps, animationProgress = 1, prevStep = n
   );
 }
 
-// Animate transition between steps
+// Animate transition between steps using two-phase animation:
+// Phase 1: Move existing lines to make space
+// Phase 2: Fade in new content
 async function animateTransition(fromStep, toStep, stepIndex, totalSteps, config = {}) {
   const duration = config.animationDuration ?? 300; // ms
   const fps = 60;
-  const startTime = Date.now();
+  
+  // Check if toStep has lineMovements (computed diff data)
+  // If not (e.g., going backwards to initial step, or no changes), use simple render
+  const hasLineMovements = toStep.lineMovements && Object.keys(toStep.lineMovements).length > 0;
+  
+  if (!hasLineMovements) {
+    // Fall back to simple fade animation (original behavior)
+    const startTime = Date.now();
+    while (true) {
+      const elapsed = Date.now() - startTime;
+      const progress = Math.min(elapsed / duration, 1);
+      render(toStep, stepIndex, totalSteps, progress, fromStep, config);
+      if (progress >= 1) break;
+      await sleep(1000 / fps);
+    }
+    return;
+  }
+  
+  // Phase 1: Move existing lines to make space (insert blank lines)
+  const phase1Duration = duration * 0.5;
+  const startTime1 = Date.now();
   
   while (true) {
-    const elapsed = Date.now() - startTime;
-    const progress = Math.min(elapsed / duration, 1);
+    const elapsed = Date.now() - startTime1;
+    const progress = Math.min(elapsed / phase1Duration, 1);
     
-    render(toStep, stepIndex, totalSteps, progress, fromStep, config);
+    renderTwoPhase(fromStep, toStep, stepIndex, totalSteps, progress, 1, config);
     
     if (progress >= 1) break;
     await sleep(1000 / fps);
   }
+  
+  // Phase 2: Fade in the new content
+  const phase2Duration = duration * 0.5;
+  const startTime2 = Date.now();
+  
+  while (true) {
+    const elapsed = Date.now() - startTime2;
+    const progress = Math.min(elapsed / phase2Duration, 1);
+    
+    renderTwoPhase(fromStep, toStep, stepIndex, totalSteps, 1, 2, config, progress);
+    
+    if (progress >= 1) break;
+    await sleep(1000 / fps);
+  }
+}
+
+// Two-phase rendering: Phase 1 moves lines, Phase 2 fades in content
+function renderTwoPhase(fromStep, toStep, stepIndex, totalSteps, moveProgress, phase, config = {}, fadeProgress = 0) {
+  const { lang = 'text', filename = null, maxLineCount = null } = config;
+  const lineMovements = toStep.lineMovements || {};
+  // Use linesA from toStep if available (set by computeSteps), otherwise fall back to fromStep.lines
+  const linesA = toStep.linesA || fromStep?.lines || [];
+  const linesB = toStep.lines;
+  
+  const easedMoveProgress = easeInOutCubic(moveProgress);
+  const easedFadeProgress = easeInOutCubic(fadeProgress);
+  
+  // Determine render height
+  const fromLines = linesA.length;
+  const toLines = linesB.length;
+  const renderHeight = maxLineCount || Math.max(fromLines, toLines, maxRenderedLines, 5);
+  maxRenderedLines = Math.max(maxRenderedLines, renderHeight);
+  
+  // Calculate line number width
+  const lineNumberWidth = Math.max(String(maxRenderedLines).length, 3);
+  
+  // Build header
+  const gutterWidth = lineNumberWidth + 3;
+  const contentWidth = 80;
+  const leftDashes = '─'.repeat(gutterWidth);
+  const rightDashes = '─'.repeat(contentWidth);
+  
+  process.stdout.write(ANSI.home);
+  
+  // Top border
+  process.stdout.write(
+    "\n" + ANSI.dim + leftDashes + "┬" + rightDashes + ANSI.reset + CLEAR_LINE + "\n"
+  );
+  
+  // File name line
+  const fileLabel = filename ? `File: ${ANSI.bold}${filename}${ANSI.reset}` : '';
+  const gutterSpaces = ' '.repeat(gutterWidth);
+  process.stdout.write(
+    ANSI.dim + gutterSpaces + "│ " + ANSI.reset + fileLabel + CLEAR_LINE + "\n"
+  );
+  
+  // Separator
+  process.stdout.write(
+    ANSI.dim + leftDashes + "┼" + rightDashes + ANSI.reset + CLEAR_LINE + "\n"
+  );
+  
+  // Categorize lines
+  const keptLines = [];
+  const addedLines = [];
+  const removedLines = [];
+  
+  for (const [key, movement] of Object.entries(lineMovements)) {
+    if (movement.type === 'keep' || movement.type === 'modify') {
+      keptLines.push({
+        fromY: movement.fromIdx,
+        toY: movement.toIdx,
+        contentOld: linesA[movement.fromIdx], // Old content for phase 1
+        contentNew: linesB[movement.toIdx],   // New content for phase 2
+        type: movement.type,
+        newIdx: movement.toIdx,
+      });
+    } else if (movement.type === 'add') {
+      addedLines.push({
+        toY: movement.toIdx,
+        content: linesB[movement.toIdx],
+        type: 'add',
+        newIdx: movement.toIdx,
+      });
+    } else if (movement.type === 'remove') {
+      removedLines.push({
+        fromY: movement.fromIdx,
+        content: movement.line,
+        type: 'remove',
+      });
+    }
+  }
+  
+  // Build positions based on phase
+  const rowContent = new Map();
+  
+  if (phase === 1) {
+    // Phase 1: Move kept lines, fade out removed lines, show blank space for new lines
+    // For modified lines, show the OLD content (changes will animate in phase 2)
+    for (const line of keptLines) {
+      const movement = line.toY - line.fromY;
+      const currentY = Math.round(line.fromY + movement * easedMoveProgress);
+      
+      if (!rowContent.has(currentY)) {
+        rowContent.set(currentY, []);
+      }
+      // Use old content for modified lines, new content for kept lines
+      const content = line.type === 'modify' ? line.contentOld : line.contentNew;
+      rowContent.get(currentY).push({
+        content: content,
+        fadeProgress: 1,
+        lineType: line.type === 'modify' ? null : toStep.lineTypes?.[line.newIdx], // Don't show gutter sign yet for modified
+        type: line.type,
+        newIdx: line.newIdx,
+      });
+    }
+    
+    // Removed lines fade out
+    for (const line of removedLines) {
+      const fade = 1 - easedMoveProgress;
+      if (fade > 0 && !rowContent.has(line.fromY)) {
+        rowContent.set(line.fromY, [{
+          content: line.content,
+          fadeProgress: fade,
+          lineType: 'remove',
+          type: 'remove',
+        }]);
+      }
+    }
+    
+    // Added line positions are blank during phase 1
+    for (const line of addedLines) {
+      if (!rowContent.has(line.toY)) {
+        rowContent.set(line.toY, [{
+          content: '',
+          fadeProgress: 0,
+          lineType: 'add',
+          type: 'placeholder',
+          newIdx: line.newIdx,
+        }]);
+      }
+    }
+  } else {
+    // Phase 2: All lines at final positions, added/modified lines fade in
+    for (const line of keptLines) {
+      if (!rowContent.has(line.toY)) {
+        rowContent.set(line.toY, []);
+      }
+      // Modified lines should animate their inline changes during phase 2
+      const isModified = line.type === 'modify';
+      rowContent.get(line.toY).push({
+        content: line.contentNew,
+        fadeProgress: isModified ? easedFadeProgress : 1,
+        lineType: toStep.lineTypes?.[line.newIdx],
+        type: line.type,
+        newIdx: line.newIdx,
+      });
+    }
+    
+    for (const line of addedLines) {
+      if (!rowContent.has(line.toY)) {
+        rowContent.set(line.toY, []);
+      }
+      rowContent.get(line.toY).push({
+        content: line.content,
+        fadeProgress: easedFadeProgress,
+        lineType: 'add',
+        type: 'add',
+        newIdx: line.newIdx,
+      });
+    }
+  }
+  
+  // Render each row
+  for (let i = 0; i < renderHeight; i++) {
+    const positionsAtRow = rowContent.get(i) || [];
+    
+    let bestPos = positionsAtRow[0] || null;
+    for (const pos of positionsAtRow) {
+      if (pos.type === 'keep' || pos.type === 'modify') {
+        bestPos = pos;
+        break;
+      }
+    }
+    
+    let displayLineNum = ' '.repeat(lineNumberWidth);
+    let content = '';
+    let gutterSign = ' ';
+    let fadeProgressVal = 1;
+    
+    if (bestPos && bestPos.type !== 'placeholder') {
+      const targetLineNum = bestPos.newIdx !== undefined ? bestPos.newIdx + 1 : i + 1;
+      displayLineNum = String(targetLineNum).padStart(lineNumberWidth, ' ');
+      content = bestPos.content || '';
+      fadeProgressVal = bestPos.fadeProgress;
+      
+      if (bestPos.lineType === 'add' && fadeProgressVal > 0) {
+        gutterSign = ANSI.gutterAdd + '+' + ANSI.reset;
+      } else if (bestPos.lineType === 'modify') {
+        gutterSign = ANSI.gutterModify + '~' + ANSI.reset;
+      } else if (bestPos.type === 'remove') {
+        gutterSign = ANSI.gutterRemove + '-' + ANSI.reset;
+      }
+      
+      // Use inline diff highlighting for modified lines if available
+      let highlighted;
+      const inlineDiff = toStep.inlineDiffs?.[bestPos.newIdx];
+      if (inlineDiff && bestPos.lineType === 'modify') {
+        highlighted = highlightWithInlineDiff(inlineDiff, lang, fadeProgressVal);
+      } else {
+        highlighted = highlightLine(content, lang, fadeProgressVal);
+      }
+      
+      process.stdout.write(
+        ANSI.dim + displayLineNum + " " + ANSI.reset + gutterSign + ANSI.dim + " │ " + ANSI.reset + highlighted + CLEAR_LINE + "\n"
+      );
+    } else {
+      process.stdout.write(
+        ANSI.dim + displayLineNum + " " + ANSI.reset + " " + ANSI.dim + " │ " + ANSI.reset + CLEAR_LINE + "\n"
+      );
+    }
+  }
+  
+  // Footer separator
+  process.stdout.write(
+    ANSI.dim + leftDashes + "┴" + rightDashes + ANSI.reset + CLEAR_LINE + "\n"
+  );
+  
+  // Status line
+  process.stdout.write(
+    "\n" + ANSI.dim + `Step ${stepIndex + 1}/${totalSteps}: ${toStep.description}` + ANSI.reset + CLEAR_LINE + "\n"
+  );
+  process.stdout.write(
+    ANSI.dim + "← → navigate, space to play, q to quit" + ANSI.reset + CLEAR_LINE + "\n"
+  );
 }
 
 // Create presentation steps from config
@@ -614,7 +904,7 @@ function createPresentationSteps(config) {
 
 // Main interactive loop
 async function main() {
-  // Get config path and parse JSON first
+  // Get config path from CLI
   const configPath = getConfigPath();
   const { config, configDir } = parseConfigFile(configPath);
   
