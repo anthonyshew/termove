@@ -1,12 +1,21 @@
 {
-  "name": "termorph",
+  "name": "termove",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "scripts": {},
-  "dependencies": {
-    "shiki": "^3.20.0"
+  "bin": {
+    "termove": "./bin.js"
   },
-  "devDependencies": {},
-  "packageManager": "pnpm@10.25.0+sha512.5e82639027af37cf832061bcc6d639c219634488e0f2baebe785028a793de7b525ffcd3f7ff574f5e9860654e098fe852ba8ac5dd5cefe1767d23a020a92f501"
+  "scripts": {
+    "test": "bun test",
+    "test:watch": "bun test --watch"
+  },
+  "dependencies": {
+    "ohash": "1",
+    "shiki": "^3.20.0",
+    "shiki-magic-move": "^1.2.1"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.2.17"
+  }
 }
