@@ -1,6 +1,6 @@
 # termove
 
-Animated code presentations in the terminal. Transform code step-by-step with smooth, syntax-highlighted animations powered by [Shiki](https://shiki.style) and [shiki-magic-move](https://github.com/shikijs/shiki-magic-move).
+Animated code presentations in the terminal. Transform code step-by-step with smooth, syntax-highlighted animations inspired by [Shiki](https://shiki.style) and [shiki-magic-move](https://github.com/shikijs/shiki-magic-move).
 
 ## Installation
 
@@ -39,11 +39,11 @@ termove ./my-presentation/termove.json
 
 ## Controls
 
-| Key | Action |
-|-----|--------|
-| `Left` / `Right` | Navigate between steps |
-| `Space` | Auto-play from current step |
-| `q` | Quit |
+| Key              | Action                      |
+| ---------------- | --------------------------- |
+| `Left` / `Right` | Navigate between steps      |
+| `Space`          | Auto-play from current step |
+| `q`              | Quit                        |
 
 ## Configuration
 
@@ -67,23 +67,23 @@ termove ./my-presentation/termove.json
 
 ### Options
 
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| `filename` | string | - | Display filename in header |
-| `theme` | string | Vercel | Theme name or path to custom theme JSON |
-| `animationDuration` | number | 500 | Transition animation duration (ms) |
-| `autoplayInterval` | number | 1000 | Delay between auto-play steps (ms) |
-| `delayMove` | number | 0.3 | When move animations start (0-1 ratio) |
-| `delayLeave` | number | 0.1 | When leave animations start (0-1 ratio) |
-| `delayEnter` | number | 0.7 | When enter animations start (0-1 ratio) |
-| `steps` | array | required | Array of step configurations |
+| Option              | Type   | Default  | Description                             |
+| ------------------- | ------ | -------- | --------------------------------------- |
+| `filename`          | string | -        | Display filename in header              |
+| `theme`             | string | Vercel   | Theme name or path to custom theme JSON |
+| `animationDuration` | number | 500      | Transition animation duration (ms)      |
+| `autoplayInterval`  | number | 1000     | Delay between auto-play steps (ms)      |
+| `delayMove`         | number | 0.3      | When move animations start (0-1 ratio)  |
+| `delayLeave`        | number | 0.1      | When leave animations start (0-1 ratio) |
+| `delayEnter`        | number | 0.7      | When enter animations start (0-1 ratio) |
+| `steps`             | array  | required | Array of step configurations            |
 
 ### Step Configuration
 
-| Option | Type | Required | Description |
-|--------|------|----------|-------------|
-| `file` | string | yes | Path to code file (relative to config) |
-| `label` | string | no | Display label (defaults to filename) |
+| Option  | Type   | Required | Description                            |
+| ------- | ------ | -------- | -------------------------------------- |
+| `file`  | string | yes      | Path to code file (relative to config) |
+| `label` | string | no       | Display label (defaults to filename)   |
 
 ## Animation Timing
 

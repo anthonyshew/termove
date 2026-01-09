@@ -16,7 +16,13 @@
   "scripts": {
     "test": "bun test",
     "test:watch": "bun test --watch",
-    "prepublishOnly": "bun test"
+    "prepublishOnly": "bun test",
+    "release": "semantic-release",
+    "release:dry-run": "semantic-release --dry-run"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/anthonyshew/termove.git"
   },
   "keywords": [
     "terminal",
@@ -37,6 +43,9 @@
     "shiki-magic-move": "^1.2.1"
   },
   "devDependencies": {
-    "@types/bun": "^1.2.17"
+    "@semantic-release/changelog": "^6.0.3",
+    "@semantic-release/git": "^10.0.1",
+    "@types/bun": "^1.2.17",
+    "semantic-release": "^24.2.3"
   }
 }
