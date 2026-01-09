@@ -1,6 +1,8 @@
 /**
  * Syntax highlighting engine using Shiki and shiki-magic-move.
  * Refactored to use class-based design for testability.
+ * 
+ * SECURITY: Theme JSON parsing uses sanitization to prevent prototype pollution attacks.
  */
 
 import fs from 'fs';
@@ -11,6 +13,7 @@ import { diffCleanupSemantic, DIFF_DELETE, DIFF_INSERT, DIFF_EQUAL } from 'diff-
 
 // Import hexToAnsi for internal use (fixes P1 require() in ESM issue)
 import { hexToAnsi as hexToAnsiFn, ANSI as ANSIConstants } from './lib/ansi.js';
+import { safeJSONParse } from './lib/config.js';
 
 // Re-export pure utilities from lib modules
 export { hexToAnsi, ANSI } from './lib/ansi.js';
@@ -158,7 +161,7 @@ export class Highlighter {
     if (isFilePath(theme)) {
       const themePath = path.resolve(theme);
       const themeContent = fileSystem.readFileSync(themePath, 'utf-8');
-      themeToLoad = JSON.parse(themeContent);
+      themeToLoad = safeJSONParse(themeContent);
       this.currentTheme = themeToLoad.name || 'custom';
     } else {
       themeToLoad = theme;
@@ -359,6 +362,20 @@ export class Highlighter {
    */
   getHighlighter() {
     return this.shikiInstance;
+  }
+
+  /**
+   * Dispose the Shiki instance to free resources.
+   * Call this when done with the highlighter to prevent memory leaks
+   * and Shiki singleton warnings.
+   */
+  dispose() {
+    if (this.shikiInstance && typeof this.shikiInstance.dispose === 'function') {
+      this.shikiInstance.dispose();
+    }
+    this.shikiInstance = null;
+    this.machine = null;
+    this.loadedLanguages.clear();
   }
 }
 

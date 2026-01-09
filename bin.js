@@ -128,10 +128,8 @@ async function animateTransition(fromStep, toStep, fromStepIndex, toStepIndex, t
   } catch (err) {
     // Error boundary: ensure we render final state even if animation fails
     console.error('Animation error:', err.message);
+    render(toStep, toStepIndex, totalSteps, 1, null, config, 1);
   }
-  
-  // Final render to ensure clean state
-  render(toStep, toStepIndex, totalSteps, 1, null, config, 1);
 }
 
 /**
@@ -200,13 +198,18 @@ function createPresentationSteps(config) {
 
 /**
  * Load and validate config.
+ * Note: This only detects the language, it doesn't load it into Shiki.
+ * Call prepareHighlighting after initHighlighter to load the language.
  */
 async function loadConfig(configPath, fileSystem = defaultFS) {
   const { config, configDir } = parseConfigFile(configPath, fileSystem);
   
-  // Detect language from first step's file extension
+  // Import detectLanguage for language detection without loading
+  const { detectLanguage } = await import('./highlighter.js');
+  
+  // Detect language from first step's file extension (don't load yet)
   const firstStepFile = config.steps[0].file;
-  const detectedLang = await prepareHighlighting(firstStepFile);
+  const detectedLang = detectLanguage(firstStepFile);
   
   // Load step files (includes path traversal protection)
   const loadedSteps = loadStepFiles(config.steps, configDir, fileSystem);
@@ -302,6 +305,9 @@ Config format:
   
   // Initialize highlighter with resolved theme
   await initHighlighter(fullConfig.theme);
+  
+  // Now load the detected language into Shiki
+  await prepareHighlighting(fullConfig.steps[0].filename);
   
   // Create presentation steps using magic move
   const steps = createPresentationSteps(fullConfig);
@@ -414,11 +420,18 @@ process.on('unhandledRejection', (reason) => {
   process.exit(1);
 });
 
-main().catch((err) => {
-  cleanup();
-  console.error(err);
-  process.exit(1);
-});
+// Only run main when executed directly, not when imported
+// Check if this file is the main entry point
+const isMainModule = import.meta.url === `file://${process.argv[1]}` || 
+                     process.argv[1]?.endsWith('bin.js');
+
+if (isMainModule) {
+  main().catch((err) => {
+    cleanup();
+    console.error(err);
+    process.exit(1);
+  });
+}
 
 // Export for testing
 export {

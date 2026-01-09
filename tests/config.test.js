@@ -5,6 +5,7 @@ import {
   validateConfig,
   getConfigPath,
   isPathSafe,
+  safeJSONParse,
 } from '../lib/config.js';
 
 // Mock file system for testing
@@ -313,5 +314,112 @@ describe('loadStepFiles security', () => {
     const result = loadStepFiles(steps, '/project', mockFS);
     expect(result[0].content).toBe('const x = 1;');
     expect(result[1].content).toBe('const y = 2;');
+  });
+});
+
+describe('safeJSONParse', () => {
+  test('parses valid JSON', () => {
+    const result = safeJSONParse('{"key": "value", "number": 42}');
+    expect(result.key).toBe('value');
+    expect(result.number).toBe(42);
+  });
+
+  test('prevents __proto__ pollution', () => {
+    // Ensure no pollution before
+    expect(Object.prototype.polluted).toBeUndefined();
+    
+    const malicious = '{"name": "safe", "__proto__": {"polluted": true}}';
+    const result = safeJSONParse(malicious);
+    
+    expect(result.name).toBe('safe');
+    // Key check: Object.prototype should NOT be polluted
+    expect(Object.prototype.polluted).toBeUndefined();
+    expect({}.polluted).toBeUndefined();
+  });
+
+  test('prevents constructor.prototype pollution', () => {
+    expect(Object.prototype.constructorPolluted).toBeUndefined();
+    
+    const malicious = '{"constructor": {"prototype": {"constructorPolluted": true}}}';
+    safeJSONParse(malicious);
+    
+    expect(Object.prototype.constructorPolluted).toBeUndefined();
+  });
+
+  test('strips prototype key', () => {
+    const result = safeJSONParse('{"name": "test", "prototype": {"bad": true}}');
+    expect(result.name).toBe('test');
+    expect(result.prototype).toBeUndefined();
+  });
+
+  test('handles nested pollution attempts', () => {
+    expect(Object.prototype.nested).toBeUndefined();
+    
+    const malicious = '{"a": {"b": {"__proto__": {"nested": true}}}}';
+    safeJSONParse(malicious);
+    
+    expect(Object.prototype.nested).toBeUndefined();
+  });
+
+  test('throws on invalid JSON', () => {
+    expect(() => safeJSONParse('invalid')).toThrow();
+  });
+});
+
+describe('isPathSafe with symlinks', () => {
+  test('uses realpathSync when available', () => {
+    let realpathCalled = false;
+    const mockFS = {
+      existsSync: () => true,
+      realpathSync: (p) => {
+        realpathCalled = true;
+        return p; // Return same path (no symlink)
+      },
+    };
+    
+    isPathSafe('/project/file.js', '/project', mockFS);
+    expect(realpathCalled).toBe(true);
+  });
+
+  test('handles non-existent paths gracefully', () => {
+    const mockFS = {
+      existsSync: () => false,
+      realpathSync: () => { throw new Error('Should not be called'); },
+    };
+    
+    // Should not throw and should still validate path
+    expect(isPathSafe('/project/newfile.js', '/project', mockFS)).toBe(true);
+    expect(isPathSafe('/other/file.js', '/project', mockFS)).toBe(false);
+  });
+
+  test('detects symlink escaping base directory', () => {
+    const mockFS = {
+      existsSync: () => true,
+      realpathSync: (p) => {
+        // Simulate symlink that resolves to outside directory
+        if (p.includes('symlink')) {
+          return '/etc/passwd';
+        }
+        return p;
+      },
+    };
+    
+    // Path looks safe but symlink points outside
+    expect(isPathSafe('/project/symlink', '/project', mockFS)).toBe(false);
+  });
+
+  test('allows symlinks that stay within base directory', () => {
+    const mockFS = {
+      existsSync: () => true,
+      realpathSync: (p) => {
+        // Simulate symlink that resolves to within directory
+        if (p.includes('symlink')) {
+          return '/project/actual/file.js';
+        }
+        return p;
+      },
+    };
+    
+    expect(isPathSafe('/project/symlink', '/project', mockFS)).toBe(true);
   });
 });
