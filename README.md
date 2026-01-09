@@ -2,6 +2,10 @@
 
 Animated code presentations in the terminal. Transform code step-by-step with smooth, syntax-highlighted animations inspired by [Shiki](https://shiki.style) and [shiki-magic-move](https://github.com/shikijs/shiki-magic-move).
 
+## Demo
+
+![termove demo](assets/demo.gif)
+
 ## Installation
 
 ```bash

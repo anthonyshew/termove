@@ -236,6 +236,8 @@ async function loadConfig(configPath, fileSystem = defaultFS) {
   const delayMove = validateNumericOption(config.delayMove, 0, 1, 0.3);
   const delayLeave = validateNumericOption(config.delayLeave, 0, 1, 0.1);
   const delayEnter = validateNumericOption(config.delayEnter, 0, 1, 0.7);
+  const delayContainer = validateNumericOption(config.delayContainer, 0, 1, 0.4);
+  const stagger = validateNumericOption(config.stagger, 0, 100, 0);
   
   return {
     title: config.title || null,
@@ -249,6 +251,9 @@ async function loadConfig(configPath, fileSystem = defaultFS) {
     delayMove,
     delayLeave,
     delayEnter,
+    delayContainer,
+    stagger,
+    easing: config.easing || 'ease',
   };
 }
 
@@ -289,6 +294,9 @@ Config format:
     "delayMove": 0.3,              // When move animations start (0-1)
     "delayLeave": 0.1,             // When leave animations start (0-1)
     "delayEnter": 0.7,             // When enter animations start (0-1)
+    "delayContainer": 0.4,         // When container resize starts (0-1)
+    "stagger": 0,                  // Stagger between token animations (ms)
+    "easing": "ease",              // CSS easing function
     "steps": [
       { "file": "step1.js", "label": "Step 1" },
       { "file": "step2.js", "label": "Step 2" }
@@ -329,10 +337,13 @@ Config format:
     filename: fullConfig.filename,
     animationDuration: fullConfig.animationDuration,
     maxLineCount: fullConfig.maxLineCount,
-    // Animation timing options
+    // Animation timing options (matching shiki-magic-move)
     delayMove: fullConfig.delayMove,
     delayLeave: fullConfig.delayLeave,
     delayEnter: fullConfig.delayEnter,
+    delayContainer: fullConfig.delayContainer,
+    stagger: fullConfig.stagger,
+    easing: fullConfig.easing,
   };
   
   // Initial render
