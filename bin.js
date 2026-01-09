@@ -7,7 +7,7 @@ import { fileURLToPath } from 'url';
 import { ANSI } from './lib/ansi.js';
 import { groupTokensByLine, computeTokenTransition, buildTokenPositions, computeVirtualFromPositions, computeVirtualToPositions } from './lib/tokens.js';
 import { parseConfigFile, loadStepFiles, getConfigPath, defaultFS, isPathSafe } from './lib/config.js';
-import { buildFrame, buildAnimatedFrame } from './lib/frame.js';
+import { buildFrame, buildAnimatedFrame, defaultAnimationOptions } from './lib/frame.js';
 import { easeInOutCubic } from './lib/easing.js';
 import {
   initHighlighter,
@@ -78,15 +78,15 @@ let keypressHandler = null;
  * then tokens begin moving, and finally new tokens fade in.
  */
 async function animateTransition(fromStep, toStep, fromStepIndex, toStepIndex, totalSteps, config = {}, direction = 'forward') {
-  const duration = config.animationDuration ?? 500; // Match shiki-magic-move default
+  const duration = config.animationDuration ?? defaultAnimationOptions.duration;
   const fps = 60;
   
-  // Animation timing options (match shiki-magic-move defaults)
+  // Animation timing options from centralized defaults
   const animationConfig = {
     ...config,
-    delayMove: config.delayMove ?? 0.3,
-    delayLeave: config.delayLeave ?? 0.1,
-    delayEnter: config.delayEnter ?? 0.7,
+    delayMove: config.delayMove ?? defaultAnimationOptions.delayMove,
+    delayLeave: config.delayLeave ?? defaultAnimationOptions.delayLeave,
+    delayEnter: config.delayEnter ?? defaultAnimationOptions.delayEnter,
   };
   
   // For backward transitions, compute fresh transition
@@ -275,7 +275,7 @@ Arguments:
 Controls:
   Left/Right     Navigate between steps
   Space          Auto-play from current step
-  q              Quit
+  q / Ctrl+C     Quit
 
 Config format:
   {
@@ -283,6 +283,9 @@ Config format:
     "theme": "./theme.json",       // Custom theme (optional)
     "animationDuration": 500,      // Transition duration in ms
     "autoplayInterval": 1000,      // Delay between auto-play steps
+    "delayMove": 0.3,              // When move animations start (0-1)
+    "delayLeave": 0.1,             // When leave animations start (0-1)
+    "delayEnter": 0.7,             // When enter animations start (0-1)
     "steps": [
       { "file": "step1.js", "label": "Step 1" },
       { "file": "step2.js", "label": "Step 2" }
@@ -395,6 +398,20 @@ process.on('exit', cleanup);
 process.on('SIGINT', () => {
   cleanup();
   process.exit(0);
+});
+process.on('SIGTERM', () => {
+  cleanup();
+  process.exit(0);
+});
+process.on('uncaughtException', (err) => {
+  cleanup();
+  console.error('Uncaught exception:', err);
+  process.exit(1);
+});
+process.on('unhandledRejection', (reason) => {
+  cleanup();
+  console.error('Unhandled rejection:', reason);
+  process.exit(1);
 });
 
 main().catch((err) => {
