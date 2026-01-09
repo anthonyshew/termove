@@ -1,17 +1,37 @@
 {
   "name": "termove",
   "version": "0.1.0",
-  "private": true,
+  "description": "Animated code presentations in the terminal with syntax highlighting",
   "type": "module",
   "bin": {
     "termove": "./bin.js"
   },
+  "files": [
+    "bin.js",
+    "highlighter.js",
+    "lib/",
+    "themes/",
+    "README.md"
+  ],
   "scripts": {
     "test": "bun test",
-    "test:watch": "bun test --watch"
+    "test:watch": "bun test --watch",
+    "prepublishOnly": "bun test"
+  },
+  "keywords": [
+    "terminal",
+    "presentation",
+    "code",
+    "animation",
+    "syntax-highlighting",
+    "shiki",
+    "cli"
+  ],
+  "engines": {
+    "bun": ">=1.0.0"
   },
   "dependencies": {
-    "ohash": "1",
+    "ohash": "^1.1.6",
     "shiki": "^3.20.0",
     "shiki-magic-move": "^1.2.1"
   },

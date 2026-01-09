@@ -4,6 +4,7 @@ import {
   loadStepFiles,
   validateConfig,
   getConfigPath,
+  isPathSafe,
 } from '../lib/config.js';
 
 // Mock file system for testing
@@ -15,6 +16,16 @@ function createMockFS(files) {
         throw new Error(`ENOENT: no such file or directory '${path}'`);
       }
       return files[path];
+    },
+    statSync: (path) => {
+      if (!(path in files)) {
+        const err = new Error(`ENOENT: no such file or directory '${path}'`);
+        err.code = 'ENOENT';
+        throw err;
+      }
+      return {
+        isDirectory: () => files[path] === '<DIR>',
+      };
     },
   };
 }
@@ -219,5 +230,88 @@ describe('getConfigPath', () => {
   test('handles path with spaces', () => {
     const result = getConfigPath(['node', 'bin.js', 'path with spaces/config.json']);
     expect(result).toBe('path with spaces/config.json');
+  });
+
+  test('uses injected filesystem for stat operations', () => {
+    let statCalled = false;
+    const mockFS = {
+      existsSync: () => true,
+      statSync: () => {
+        statCalled = true;
+        return { isDirectory: () => false };
+      },
+    };
+    
+    getConfigPath(['node', 'bin.js', '/some/path'], mockFS);
+    expect(statCalled).toBe(true);
+  });
+});
+
+describe('isPathSafe', () => {
+  test('returns true for paths within base directory', () => {
+    expect(isPathSafe('/project/steps/file.js', '/project')).toBe(true);
+    expect(isPathSafe('/project/sub/deep/file.js', '/project')).toBe(true);
+  });
+
+  test('returns true for the base directory itself', () => {
+    expect(isPathSafe('/project', '/project')).toBe(true);
+  });
+
+  test('returns false for path traversal attempts', () => {
+    expect(isPathSafe('/project/../etc/passwd', '/project')).toBe(false);
+    expect(isPathSafe('/etc/passwd', '/project')).toBe(false);
+    expect(isPathSafe('/project-other/file.js', '/project')).toBe(false);
+  });
+
+  test('returns false for sibling directories', () => {
+    expect(isPathSafe('/other/file.js', '/project')).toBe(false);
+  });
+});
+
+describe('loadStepFiles security', () => {
+  test('throws for path traversal in step file', () => {
+    const mockFS = createMockFS({
+      '/project/good.js': 'code',
+      '/etc/passwd': 'secret',
+    });
+    
+    const steps = [
+      { file: '../../../etc/passwd' },
+      { file: 'good.js' },
+    ];
+    
+    expect(() => loadStepFiles(steps, '/project', mockFS))
+      .toThrow('must be within config directory');
+  });
+
+  test('throws for absolute paths in step file', () => {
+    const mockFS = createMockFS({
+      '/project/good.js': 'code',
+      '/etc/passwd': 'secret',
+    });
+    
+    const steps = [
+      { file: '/etc/passwd' },
+      { file: 'good.js' },
+    ];
+    
+    expect(() => loadStepFiles(steps, '/project', mockFS))
+      .toThrow('must be within config directory');
+  });
+
+  test('allows nested paths within config directory', () => {
+    const mockFS = createMockFS({
+      '/project/steps/nested/deep/file.js': 'const x = 1;',
+      '/project/other.js': 'const y = 2;',
+    });
+    
+    const steps = [
+      { file: 'steps/nested/deep/file.js' },
+      { file: 'other.js' },
+    ];
+    
+    const result = loadStepFiles(steps, '/project', mockFS);
+    expect(result[0].content).toBe('const x = 1;');
+    expect(result[1].content).toBe('const y = 2;');
   });
 });

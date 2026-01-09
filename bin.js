@@ -5,9 +5,10 @@ import { fileURLToPath } from 'url';
 
 // Import from refactored modules
 import { ANSI } from './lib/ansi.js';
-import { groupTokensByLine, computeTokenTransition } from './lib/tokens.js';
-import { parseConfigFile, loadStepFiles, getConfigPath, defaultFS } from './lib/config.js';
+import { groupTokensByLine, computeTokenTransition, buildTokenPositions, computeVirtualFromPositions, computeVirtualToPositions } from './lib/tokens.js';
+import { parseConfigFile, loadStepFiles, getConfigPath, defaultFS, isPathSafe } from './lib/config.js';
 import { buildFrame, buildAnimatedFrame } from './lib/frame.js';
+import { easeInOutCubic } from './lib/easing.js';
 import {
   initHighlighter,
   prepareHighlighting,
@@ -61,12 +62,8 @@ function renderTokenAnimation(fromStep, toStep, stepIndex, totalSteps, progress,
   writer(frame);
 }
 
-/**
- * Easing function for animations.
- */
-function easeInOutCubic(t) {
-  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-}
+// Store keypress handler reference for cleanup (prevents memory leak)
+let keypressHandler = null;
 
 /**
  * Animate transition between steps.
@@ -100,18 +97,37 @@ async function animateTransition(fromStep, toStep, fromStepIndex, toStepIndex, t
     transitionStep.keyedTokens = toStep.keyedTokens;
   }
   
+  // Pre-compute position maps once (P0 performance fix - was recomputed per frame)
+  const { currLineTokens = [], prevLineTokens = [], enterTokens = new Set(), leaveTokens = new Set() } = transitionStep;
+  const fromPositions = prevLineTokens ? buildTokenPositions(prevLineTokens) : new Map();
+  const toPositions = buildTokenPositions(currLineTokens);
+  const virtualFromPositions = computeVirtualFromPositions(currLineTokens, prevLineTokens || [], toPositions, fromPositions, enterTokens);
+  const virtualToPositions = computeVirtualToPositions(prevLineTokens || [], currLineTokens, toPositions, fromPositions, leaveTokens);
+  
+  // Add pre-computed maps to config for frame builder
+  const animationConfigWithMaps = {
+    ...animationConfig,
+    precomputedPositions: { fromPositions, toPositions, virtualFromPositions, virtualToPositions },
+  };
+  
   // Single animation loop with all phases running concurrently
+  // Wrapped in try-catch for error boundary
   const startTime = Date.now();
-  while (true) {
-    const elapsed = Date.now() - startTime;
-    const progress = Math.min(elapsed / duration, 1);
-    
-    // Render animated frame with current progress
-    // The frame builder handles the per-phase timing internally
-    renderTokenAnimation(fromStep, transitionStep, toStepIndex, totalSteps, progress, animationConfig, 1);
-    
-    if (progress >= 1) break;
-    await sleep(1000 / fps);
+  try {
+    while (true) {
+      const elapsed = Date.now() - startTime;
+      const progress = Math.min(elapsed / duration, 1);
+      
+      // Render animated frame with current progress
+      // The frame builder handles the per-phase timing internally
+      renderTokenAnimation(fromStep, transitionStep, toStepIndex, totalSteps, progress, animationConfigWithMaps, 1);
+      
+      if (progress >= 1) break;
+      await sleep(1000 / fps);
+    }
+  } catch (err) {
+    // Error boundary: ensure we render final state even if animation fails
+    console.error('Animation error:', err.message);
   }
   
   // Final render to ensure clean state
@@ -192,15 +208,31 @@ async function loadConfig(configPath, fileSystem = defaultFS) {
   const firstStepFile = config.steps[0].file;
   const detectedLang = await prepareHighlighting(firstStepFile);
   
-  // Load step files
+  // Load step files (includes path traversal protection)
   const loadedSteps = loadStepFiles(config.steps, configDir, fileSystem);
   
   const maxLineCount = Math.max(...loadedSteps.map(step => step.content.split('\n').length));
   
+  // Resolve theme path with security validation
   let theme = config.theme || DEFAULT_THEME_PATH;
   if (config.theme && (theme.includes('/') || theme.includes('\\') || theme.endsWith('.json'))) {
-    theme = path.resolve(configDir, theme);
+    const resolvedTheme = path.resolve(configDir, theme);
+    
+    // Security: Validate theme path is within config directory or themes folder
+    const themesDir = path.join(__dirname, 'themes');
+    if (!isPathSafe(resolvedTheme, configDir) && !isPathSafe(resolvedTheme, themesDir)) {
+      throw new Error(`Theme path must be within config directory or themes folder: ${config.theme}`);
+    }
+    
+    theme = resolvedTheme;
   }
+  
+  // Validate numeric config fields
+  const animationDuration = validateNumericOption(config.animationDuration, 50, 5000, 500);
+  const autoplayInterval = validateNumericOption(config.autoplayInterval, 100, 60000, 1000);
+  const delayMove = validateNumericOption(config.delayMove, 0, 1, 0.3);
+  const delayLeave = validateNumericOption(config.delayLeave, 0, 1, 0.1);
+  const delayEnter = validateNumericOption(config.delayEnter, 0, 1, 0.7);
   
   return {
     title: config.title || null,
@@ -209,32 +241,64 @@ async function loadConfig(configPath, fileSystem = defaultFS) {
     lang: detectedLang,
     steps: loadedSteps,
     maxLineCount,
-    autoplayInterval: config.autoplayInterval ?? 1000,
-    // Match shiki-magic-move default duration of 500ms
-    animationDuration: config.animationDuration ?? 500,
-    // Animation timing options (match shiki-magic-move defaults)
-    delayMove: config.delayMove ?? 0.3,
-    delayLeave: config.delayLeave ?? 0.1,
-    delayEnter: config.delayEnter ?? 0.7,
+    autoplayInterval,
+    animationDuration,
+    delayMove,
+    delayLeave,
+    delayEnter,
   };
+}
+
+/**
+ * Validate a numeric config option is within bounds.
+ */
+function validateNumericOption(value, min, max, defaultValue) {
+  if (value === undefined || value === null) return defaultValue;
+  const num = Number(value);
+  if (isNaN(num) || num < min || num > max) return defaultValue;
+  return num;
 }
 
 // Main interactive loop
 async function main() {
-  const configPath = getConfigPath();
-  const { config, configDir } = parseConfigFile(configPath);
-  
-  // Resolve theme path
-  let theme = config.theme || DEFAULT_THEME_PATH;
-  if (config.theme && (theme.includes('/') || theme.includes('\\') || theme.endsWith('.json'))) {
-    theme = path.resolve(configDir, theme);
+  // Handle --help flag
+  if (process.argv.includes('--help') || process.argv.includes('-h')) {
+    console.log(`
+termove - Animated code presentation in the terminal
+
+Usage: termove [config-path]
+
+Arguments:
+  config-path    Path to termove.json (default: ./termove.json)
+                 If a directory is passed, looks for termove.json inside it
+
+Controls:
+  Left/Right     Navigate between steps
+  Space          Auto-play from current step
+  q              Quit
+
+Config format:
+  {
+    "filename": "example.js",      // Display filename in header
+    "theme": "./theme.json",       // Custom theme (optional)
+    "animationDuration": 500,      // Transition duration in ms
+    "autoplayInterval": 1000,      // Delay between auto-play steps
+    "steps": [
+      { "file": "step1.js", "label": "Step 1" },
+      { "file": "step2.js", "label": "Step 2" }
+    ]
   }
+`);
+    process.exit(0);
+  }
+
+  const configPath = getConfigPath();
   
-  // Initialize highlighter with theme
-  await initHighlighter(theme);
-  
-  // Load full config with language detection
+  // Load full config with language detection (single config parse)
   const fullConfig = await loadConfig(configPath);
+  
+  // Initialize highlighter with resolved theme
+  await initHighlighter(fullConfig.theme);
   
   // Create presentation steps using magic move
   const steps = createPresentationSteps(fullConfig);
@@ -265,8 +329,8 @@ async function main() {
   // Initial render
   render(steps[currentStep], currentStep, steps.length, 1, null, renderConfig, currentStep === 0 ? 0 : 1);
   
-  // Handle keypresses
-  process.stdin.on('keypress', async (_str, key) => {
+  // Handle keypresses - store reference for cleanup (P0 memory leak fix)
+  keypressHandler = async (_str, key) => {
     if (isAnimating) return;
     
     if (key.name === 'q' || (key.ctrl && key.name === 'c')) {
@@ -304,17 +368,27 @@ async function main() {
       }
       isAnimating = false;
     }
-  });
+  };
   
+  process.stdin.on('keypress', keypressHandler);
   process.stdin.resume();
 }
 
 function cleanup() {
+  // Remove keypress listener to prevent memory leak
+  if (keypressHandler) {
+    process.stdin.off('keypress', keypressHandler);
+    keypressHandler = null;
+  }
+  
   process.stdout.write(ANSI.show + ANSI.reset);
   process.stdout.write("\n");
   if (process.stdin.isTTY) {
     process.stdin.setRawMode(false);
   }
+  
+  // Reset max rendered lines for clean state
+  maxRenderedLines = 0;
 }
 
 process.on('exit', cleanup);

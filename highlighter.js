@@ -9,6 +9,9 @@ import { createHighlighter, bundledLanguages } from 'shiki';
 import { codeToKeyedTokens, createMagicMoveMachine } from 'shiki-magic-move/core';
 import { diffCleanupSemantic, DIFF_DELETE, DIFF_INSERT, DIFF_EQUAL } from 'diff-match-patch-es';
 
+// Import hexToAnsi for internal use (fixes P1 require() in ESM issue)
+import { hexToAnsi as hexToAnsiFn, ANSI as ANSIConstants } from './lib/ansi.js';
+
 // Re-export pure utilities from lib modules
 export { hexToAnsi, ANSI } from './lib/ansi.js';
 export { groupTokensByLine, renderTokens, renderTokensWithFade } from './lib/tokens.js';
@@ -328,8 +331,7 @@ export class Highlighter {
       let output = '';
       for (const token of lineTokens) {
         const color = token.color || '#ffffff';
-        const { hexToAnsi } = require('./lib/ansi.js');
-        const ansiColor = hexToAnsi(color, fade);
+        const ansiColor = hexToAnsiFn(color, fade);
         output += ansiColor + token.content + ANSI_RESET;
       }
       
