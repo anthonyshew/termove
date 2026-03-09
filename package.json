@@ -39,7 +39,7 @@
   "dependencies": {
     "diff-match-patch-es": "^1.0.1",
     "ohash": "^1.1.6",
-    "shiki": "^3.20.0",
+    "shiki": "^4.0.1",
     "shiki-magic-move": "^1.2.1"
   },
   "devDependencies": {
